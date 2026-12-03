@@ -1,0 +1,406 @@
+"""Geração de PDFs (fpdf2): comprovativo de pedido e relatório de confirmados (A4)."""
+from __future__ import annotations
+
+from datetime import date
+
+from fpdf import FPDF
+from fpdf.enums import XPos, YPos
+
+from . import timeutil
+from .db import CATEGORIES, CATEGORY_LABELS
+
+DARK = (17, 19, 24)
+ACCENT = (245, 183, 0)
+GREY = (110, 114, 124)
+LIGHT = (243, 244, 246)
+CAT_COLORS = {"carne": (192, 57, 43), "peixe": (31, 111, 178), "vegan": (46, 139, 87)}
+
+_REPLACEMENTS = {
+    "–": "-", "—": "-", "‘": "'", "’": "'", "“": '"',
+    "”": '"', "…": "...", "€": "EUR", "•": "-", " ": " ",
+}
+
+
+def t(text: object) -> str:
+    """As fontes base do PDF usam Latin-1 (cobre todo o português)."""
+    s = str(text if text is not None else "")
+    for a, b in _REPLACEMENTS.items():
+        s = s.replace(a, b)
+    return s.encode("latin-1", errors="replace").decode("latin-1")
+
+
+class BrandedPDF(FPDF):
+    def __init__(self, title: str):
+        super().__init__(orientation="P", unit="mm", format="A4")
+        self.doc_title = title
+        self.set_auto_page_break(auto=True, margin=18)
+        self.set_margins(15, 15, 15)
+        self.set_title(t(f"SHOWREEL REFEITORIO - {title}"))
+        self.set_author("SHOWREEL REFEITORIO")
+
+    def header(self):
+        self.set_fill_color(*DARK)
+        self.rect(0, 0, 210, 26, style="F")
+        self.set_fill_color(*ACCENT)
+        self.rect(0, 26, 210, 1.6, style="F")
+        self.set_xy(15, 8)
+        self.set_text_color(255, 255, 255)
+        self.set_font("Helvetica", "B", 17)
+        self.cell(0, 8, "SHOWREEL", new_x=XPos.END)
+        self.set_text_color(*ACCENT)
+        self.cell(0, 8, " REFEITORIO", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        self.set_xy(15, 16)
+        self.set_text_color(200, 203, 210)
+        self.set_font("Helvetica", "", 9)
+        self.cell(0, 5, t(self.doc_title))
+        self.set_y(34)
+        self.set_text_color(*DARK)
+
+    def footer(self):
+        self.set_y(-12)
+        self.set_font("Helvetica", "", 8)
+        self.set_text_color(*GREY)
+        self.cell(0, 5, t(f"Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')}"), align="L")
+        self.set_x(15)
+        self.cell(0, 5, t(f"Página {self.page_no()}/{{nb}}"), align="R")
+
+
+def _field(pdf: FPDF, label: str, value: str, highlight: bool = False):
+    pdf.set_font("Helvetica", "", 10)
+    pdf.set_text_color(*GREY)
+    pdf.cell(55, 11, t(label), border="B", new_x=XPos.RIGHT)
+    pdf.set_text_color(*DARK)
+    pdf.set_font("Helvetica", "B", 13 if highlight else 11)
+    pdf.multi_cell(0, 11, t(value), border="B", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+
+def order_pdf(order: dict, action: str = "Novo pedido") -> bytes:
+    """Comprovativo enviado à cozinha sempre que um colaborador submete/altera o pedido."""
+    meal = date.fromisoformat(order["meal_date"])
+    pdf = BrandedPDF("Pedido de refeição")
+    pdf.alias_nb_pages()
+    pdf.add_page()
+
+    pdf.set_font("Helvetica", "B", 20)
+    pdf.cell(0, 10, t("Pedido de refeição"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "", 11)
+    pdf.set_text_color(*GREY)
+    pdf.cell(0, 7, t(f"{action}  |  Pedido n.º {order['id']}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(4)
+
+    cat = order["category"]
+    color = CAT_COLORS.get(cat, DARK)
+    pdf.set_fill_color(*color)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 14)
+    pdf.cell(0, 12, t(f"  {CATEGORY_LABELS.get(cat, cat).upper()}  -  {order['dish_name']}"),
+             fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(4)
+
+    _field(pdf, "Nome do colaborador", order["user_name"], highlight=True)
+    _field(pdf, "Email", order.get("user_email", ""))
+    _field(pdf, "Data da refeição", f"{timeutil.long_date(meal)} ({timeutil.short_date(meal)})")
+    _field(pdf, "Categoria", CATEGORY_LABELS.get(cat, cat))
+    _field(pdf, "Prato escolhido", order["dish_name"], highlight=True)
+    _field(pdf, "Hora do registo", timeutil.fmt_datetime(order["updated_at"]))
+    if order.get("created_at") and order["created_at"] != order["updated_at"]:
+        _field(pdf, "Primeiro registo", timeutil.fmt_datetime(order["created_at"]))
+
+    pdf.ln(8)
+    pdf.set_font("Helvetica", "", 9)
+    pdf.set_text_color(*GREY)
+    deadline = timeutil.deadline_for(meal)
+    pdf.multi_cell(0, 5, t(
+        "Documento gerado automaticamente pela aplicação SHOWREEL REFEITORIO. "
+        f"Pedidos e alterações aceites até {deadline.strftime('%d/%m/%Y às %Hh%M')}."
+    ))
+    return bytes(pdf.output())
+
+
+def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
+    """Relatório final: colaboradores que confirmaram presença + totais por categoria."""
+    meal = date.fromisoformat(meal_date)
+    confirmed = [o for o in orders if o["confirmed_at"]]
+    pending = [o for o in orders if not o["confirmed_at"]]
+    counts = {c: sum(1 for o in confirmed if o["category"] == c) for c in CATEGORIES}
+
+    pdf = BrandedPDF("Relatório de almoços confirmados")
+    pdf.alias_nb_pages()
+    pdf.add_page()
+
+    pdf.set_font("Helvetica", "B", 20)
+    pdf.cell(0, 10, t("Almoços confirmados"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "", 12)
+    pdf.set_text_color(*GREY)
+    pdf.cell(0, 7, t(timeutil.long_date(meal).capitalize()), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(4)
+
+    # Caixas de totais
+    box_w, gap = 42, 4
+    y = pdf.get_y()
+    boxes = [(CATEGORY_LABELS[c], counts[c], CAT_COLORS[c]) for c in CATEGORIES]
+    boxes.append(("Total", len(confirmed), DARK))
+    for i, (label, value, color) in enumerate(boxes):
+        x = 15 + i * (box_w + gap)
+        pdf.set_fill_color(*color)
+        pdf.rect(x, y, box_w, 22, style="F")
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_xy(x, y + 2)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(box_w, 6, t(label.upper()), align="C")
+        pdf.set_xy(x, y + 8)
+        pdf.set_font("Helvetica", "B", 20)
+        pdf.cell(box_w, 12, str(value), align="C")
+    pdf.set_xy(15, y + 28)
+
+    # Tabela
+    cols = [("N.º", 12), ("Nome", 62), ("Categoria", 26), ("Prato", 60), ("Confirmou", 20)]
+
+    def table_header():
+        pdf.set_fill_color(*DARK)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 10)
+        for label, w in cols:
+            pdf.cell(w, 8, t(label), fill=True, new_x=XPos.RIGHT)
+        pdf.ln(8)
+
+    table_header()
+    pdf.set_font("Helvetica", "", 10)
+    if not confirmed:
+        pdf.set_text_color(*GREY)
+        pdf.cell(180, 10, t("Ainda não há almoços confirmados para este dia."), border="B",
+                 new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    for i, o in enumerate(confirmed, start=1):
+        if pdf.get_y() > 270:
+            pdf.add_page()
+            table_header()
+            pdf.set_font("Helvetica", "", 10)
+        fill = i % 2 == 0
+        pdf.set_fill_color(*LIGHT)
+        pdf.set_text_color(*DARK)
+        pdf.cell(12, 8, str(i), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(62, 8, t(_clip(pdf, o["user_name"], 60)), fill=fill, new_x=XPos.RIGHT)
+        pdf.set_text_color(*CAT_COLORS.get(o["category"], DARK))
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(26, 8, t(CATEGORY_LABELS.get(o["category"], o["category"])), fill=fill, new_x=XPos.RIGHT)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.set_text_color(*DARK)
+        pdf.cell(60, 8, t(_clip(pdf, o["dish_name"], 58)), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(20, 8, timeutil.fmt_time(o["confirmed_at"]), fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    # Totais por categoria e prato
+    pdf.ln(6)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(*DARK)
+    pdf.cell(0, 8, t("Totais por categoria e prato"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "", 10)
+    for c in CATEGORIES:
+        per_dish: dict[str, int] = {}
+        for o in confirmed:
+            if o["category"] == c:
+                per_dish[o["dish_name"]] = per_dish.get(o["dish_name"], 0) + 1
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.set_text_color(*CAT_COLORS[c])
+        pdf.cell(0, 7, t(f"{CATEGORY_LABELS[c]}: {counts[c]}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.set_text_color(*DARK)
+        for name, n in per_dish.items():
+            pdf.cell(8)
+            pdf.cell(0, 6, t(f"{n} x {name}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    if pending:
+        pdf.ln(4)
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_text_color(*GREY)
+        pdf.cell(0, 7, t(f"Reservas sem confirmação de presença: {len(pending)}"),
+                 new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_font("Helvetica", "", 9)
+        names = ", ".join(f"{o['user_name']} ({CATEGORY_LABELS.get(o['category'], '')})" for o in pending)
+        pdf.multi_cell(0, 5, t(names))
+    return bytes(pdf.output())
+
+
+def meals_list_pdf(data: dict) -> bytes:
+    """Lista de refeições de um período (Administração)."""
+    pdf = BrandedPDF("Lista de refeições")
+    pdf.alias_nb_pages()
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 20)
+    pdf.cell(0, 10, t("Lista de refeições"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "", 11)
+    pdf.set_text_color(*GREY)
+    pdf.multi_cell(0, 6, t(data["label"]), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(3)
+
+    tot = data["totals"]
+    box_w, gap, y = 42, 4, pdf.get_y()
+    for i, (label, value, color) in enumerate(
+            [(CATEGORY_LABELS[c], tot[c], CAT_COLORS[c]) for c in CATEGORIES] + [("Total", tot["total"], DARK)]):
+        x = 15 + i * (box_w + gap)
+        pdf.set_fill_color(*color)
+        pdf.rect(x, y, box_w, 20, style="F")
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_xy(x, y + 2)
+        pdf.set_font("Helvetica", "", 9)
+        pdf.cell(box_w, 5, t(label.upper()), align="C")
+        pdf.set_xy(x, y + 7)
+        pdf.set_font("Helvetica", "B", 18)
+        pdf.cell(box_w, 11, str(value), align="C")
+    pdf.set_xy(15, y + 25)
+    pdf.set_text_color(*GREY)
+    pdf.set_font("Helvetica", "", 9)
+    pdf.cell(0, 5, t(f"Presenças confirmadas: {tot['confirmed']} de {tot['total']}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    def header_row(cols):
+        pdf.set_fill_color(*DARK)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 9.5)
+        for label, w in cols:
+            pdf.cell(w, 7, t(label), fill=True, new_x=XPos.RIGHT)
+        pdf.ln(7)
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.set_text_color(*DARK)
+
+    # Resumo por dia
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.set_text_color(*DARK)
+    pdf.cell(0, 8, t("Resumo por dia"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    day_cols = [("Data", 50), ("Carne", 24), ("Peixe", 24), ("Vegan", 24), ("Total", 24), ("Confirmadas", 34)]
+    header_row(day_cols)
+    if not data["per_day"]:
+        pdf.cell(180, 8, t("Sem refeições no período."), border="B", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    for i, d in enumerate(data["per_day"]):
+        if pdf.get_y() > 272:
+            pdf.add_page()
+            header_row(day_cols)
+        fill = i % 2 == 1
+        pdf.set_fill_color(*LIGHT)
+        day = date.fromisoformat(d["meal_date"])
+        pdf.cell(50, 7, t(f"{timeutil.short_date(day)} ({timeutil.WEEKDAYS[day.weekday()][:3]})"), fill=fill, new_x=XPos.RIGHT)
+        for key in ("carne", "peixe", "vegan", "total", "confirmed"):
+            pdf.cell(24 if key != "confirmed" else 34, 7, str(d[key]), fill=fill, new_x=XPos.RIGHT)
+        pdf.ln(7)
+
+    # Totais por prato
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 8, t("Totais por prato"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "", 9.5)
+    for d in data["per_dish"]:
+        pdf.set_text_color(*CAT_COLORS[d["category"]])
+        pdf.set_font("Helvetica", "B", 9.5)
+        pdf.cell(22, 6, t(CATEGORY_LABELS[d["category"]]), new_x=XPos.RIGHT)
+        pdf.set_text_color(*DARK)
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.cell(0, 6, t(f"{d['count']} x {d['dish_name']}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    # Detalhe
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 8, t("Detalhe"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    cols = [("Data", 22), ("Nome", 54), ("Categoria", 22), ("Prato", 60), ("Presença", 22)]
+    header_row(cols)
+    for i, r in enumerate(data["rows"]):
+        if pdf.get_y() > 272:
+            pdf.add_page()
+            header_row(cols)
+        fill = i % 2 == 1
+        pdf.set_fill_color(*LIGHT)
+        pdf.set_text_color(*DARK)
+        pdf.cell(22, 7, timeutil.short_date(date.fromisoformat(r["meal_date"]))[:5], fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(54, 7, _clip(pdf, r["user_name"], 52), fill=fill, new_x=XPos.RIGHT)
+        pdf.set_text_color(*CAT_COLORS[r["category"]])
+        pdf.cell(22, 7, t(CATEGORY_LABELS[r["category"]]), fill=fill, new_x=XPos.RIGHT)
+        pdf.set_text_color(*DARK)
+        pdf.cell(60, 7, _clip(pdf, r["dish_name"], 58), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(22, 7, timeutil.fmt_time(r["confirmed_at"]) or "-", fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    return bytes(pdf.output())
+
+
+def printer_test_pdf() -> bytes:
+    """Página de teste A4 em PDF: margens, régua de 10 cm, cores, cinzentos, letras e acentos."""
+    pdf = BrandedPDF("Teste de impressora A4")
+    pdf.alias_nb_pages()
+    pdf.set_auto_page_break(False)
+    pdf.add_page()
+    # cantos a 5 mm da borda da folha
+    pdf.set_draw_color(0, 0, 0)
+    pdf.set_line_width(0.5)
+    for x, y, dx, dy in ((5, 5, 1, 1), (205, 5, -1, 1), (5, 292, 1, -1), (205, 292, -1, -1)):
+        pdf.set_draw_color(*(ACCENT if y < 26 else (0, 0, 0)))  # os de cima ficam sobre a faixa escura
+        pdf.line(x, y, x + 12 * dx, y)
+        pdf.line(x, y, x, y + 12 * dy)
+    pdf.set_draw_color(0, 0, 0)
+    pdf.set_font("Helvetica", "B", 20)
+    pdf.cell(0, 10, t("Página de teste A4"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.set_text_color(*GREY)
+    pdf.cell(0, 6, t(f"Impresso em {timeutil.now().strftime('%d/%m/%Y %H:%M:%S')}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    def title(text):
+        pdf.ln(3)
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(*DARK)
+        pdf.cell(0, 8, t(text), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_font("Helvetica", "", 10)
+
+    title("1. Margens e régua (deve medir 10 cm)")
+    pdf.cell(0, 5, t("Os quatro cantos em L devem aparecer completos."), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    y = pdf.get_y() + 2
+    pdf.set_line_width(0.3)
+    pdf.rect(15, y, 100, 9)
+    for i in range(0, 101):
+        h = 4 if i % 10 == 0 else (2.5 if i % 5 == 0 else 1.5)
+        pdf.line(15 + i, y, 15 + i, y + h)
+        if i % 10 == 0:
+            pdf.set_font("Helvetica", "", 7)
+            pdf.text(15 + i + 0.5, y + 8, str(i // 10))
+    pdf.set_y(y + 13)
+
+    title("2. Cores")
+    colors = [("Ciano", (0, 163, 224)), ("Magenta", (230, 0, 126)), ("Amarelo", (255, 237, 0)), ("Preto", (0, 0, 0)),
+              ("Carne", CAT_COLORS["carne"]), ("Peixe", CAT_COLORS["peixe"]), ("Vegan", CAT_COLORS["vegan"]), ("Marca", ACCENT)]
+    y = pdf.get_y()
+    for i, (name, rgb) in enumerate(colors):
+        x = 15 + (i % 4) * 45
+        yy = y + (i // 4) * 16
+        pdf.set_fill_color(*rgb)
+        pdf.rect(x, yy, 43, 14, style="F")
+        pdf.set_text_color(255, 255, 255) if name not in ("Amarelo", "Marca") else pdf.set_text_color(0, 0, 0)
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.text(x + 2, yy + 12, t(name))
+    pdf.set_y(y + 34)
+
+    title("3. Tons de cinzento")
+    y = pdf.get_y()
+    for i in range(9):
+        v = min(255, i * 32)
+        pdf.set_fill_color(v, v, v)
+        pdf.rect(15 + i * 20, y, 20, 12, style="DF")
+    pdf.set_y(y + 15)
+
+    title("4. Tamanhos de letra")
+    pdf.set_text_color(*DARK)
+    for size in (8, 10, 12, 16, 24):
+        pdf.set_font("Helvetica", "", size)
+        pdf.cell(0, size * 0.5 + 2, t(f"{size} pt - Almoço de bacalhau à Brás"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    title("5. Caracteres portugueses")
+    pdf.set_font("Helvetica", "", 14)
+    pdf.cell(0, 8, t("ã õ ç á é í ó ú à â ê ô  Ã Õ Ç Á É Í Ó Ú  º ª"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "", 9)
+    pdf.set_text_color(*GREY)
+    pdf.ln(4)
+    pdf.multi_cell(0, 5, t("Se tudo estiver legível e alinhado, a impressora está pronta para os relatórios do refeitório. "
+                           "Imprima a 100% (sem 'ajustar à página') para que a régua meça exatamente 10 cm."))
+    return bytes(pdf.output())
+
+
+def _clip(pdf: FPDF, text: str, width: float) -> str:
+    text = t(text)
+    if pdf.get_string_width(text) <= width:
+        return text
+    while text and pdf.get_string_width(text + "...") > width:
+        text = text[:-1]
+    return text + "..."

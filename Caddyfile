@@ -1,0 +1,12 @@
+# HTTPS para o SHOWREEL REFEITORIO (usado só com: docker compose --profile https up -d)
+#
+# - Domínio público (ex.: refeitorio.empresa.pt a apontar para o servidor): o Caddy obtém
+#   um certificado Let's Encrypt automaticamente. Deixe como está.
+# - Só rede interna (sem domínio público): descomente a linha "tls internal" e instale o
+#   certificado raiz do Caddy nos telemóveis (ver README, secção HTTPS).
+
+{$APP_DOMAIN} {
+	# tls internal
+	encode gzip
+	reverse_proxy refeitorio:8000
+}

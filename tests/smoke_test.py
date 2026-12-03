@@ -1,0 +1,297 @@
+"""Teste de ponta a ponta (sem internet): python tests/smoke_test.py
+
+Arranca a app com uma base de dados temporária e um servidor SMTP falso, e percorre o fluxo completo:
+registo -> ementa -> pedido (PDF por email) -> prazo das 18h00 -> check-in -> relatório final.
+"""
+from __future__ import annotations
+
+import email
+import http.cookiejar
+import json
+import os
+import socket
+import socketserver
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+RECEIVED: list[email.message.Message] = []
+
+
+class FakeSMTP(socketserver.StreamRequestHandler):
+    def handle(self):
+        self.wfile.write(b"220 fake ESMTP\r\n")
+        data_mode, lines = False, []
+        while True:
+            line = self.rfile.readline()
+            if not line:
+                return
+            if data_mode:
+                if line in (b".\r\n", b".\n"):
+                    RECEIVED.append(email.message_from_bytes(b"".join(lines)))
+                    data_mode, lines = False, []
+                    self.wfile.write(b"250 OK\r\n")
+                else:
+                    lines.append(line[1:] if line.startswith(b"..") else line)
+                continue
+            cmd = line.strip().upper()
+            if cmd.startswith(b"EHLO") or cmd.startswith(b"HELO"):
+                self.wfile.write(b"250-fake\r\n250 AUTH PLAIN LOGIN\r\n")
+            elif cmd.startswith(b"AUTH"):
+                self.wfile.write(b"235 OK\r\n")
+            elif cmd == b"DATA":
+                data_mode = True
+                self.wfile.write(b"354 go\r\n")
+            elif cmd == b"QUIT":
+                self.wfile.write(b"221 bye\r\n")
+                return
+            else:
+                self.wfile.write(b"250 OK\r\n")
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Client:
+    def __init__(self, base: str):
+        self.base = base
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def call(self, method: str, path: str, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"} if data else {})
+        try:
+            with self.opener.open(req, timeout=20) as r:
+                raw = r.read()
+                ctype = r.headers.get("Content-Type", "")
+                return r.status, (json.loads(raw) if "json" in ctype else raw)
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, raw
+
+
+def check(cond, msg):
+    print(("  OK   " if cond else "  FALHA ") + msg)
+    if not cond:
+        raise SystemExit(1)
+
+
+def main():
+    smtp_port = free_port()
+    smtp = socketserver.ThreadingTCPServer(("127.0.0.1", smtp_port), FakeSMTP)
+    threading.Thread(target=smtp.serve_forever, daemon=True).start()
+
+    work = tempfile.mkdtemp(prefix="refeitorio-test-")
+    os.environ.update({
+        "DATA_DIR": work, "ADMIN_USER": "cozinha", "ADMIN_PASS": "segredo", "SECRET_KEY": "teste",
+        "SYSADMIN_USER": "administrador", "SYSADMIN_PASS": "mestre",
+        "SMTP_HOST": "127.0.0.1", "SMTP_PORT": str(smtp_port), "SMTP_USER": "u", "SMTP_PASS": "p",
+        "SMTP_SECURE": "false", "SMTP_STARTTLS": "false", "KITCHEN_EMAIL": "cozinha@exemplo.pt",
+    })
+    import uvicorn
+
+    from server import timeutil
+    from server.app import app
+
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            urllib.request.urlopen(base + "/healthz", timeout=1)
+            break
+        except OSError:
+            time.sleep(0.1)
+
+    today = timeutil.today()
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    later = (today + timedelta(days=2)).isoformat()
+    menu = {"notes": "Sopa incluída", "dishes": {
+        "carne": [{"name": "Bife grelhado"}], "peixe": [{"name": "Bacalhau à Brás"}], "vegan": [{"name": "Caril de grão"}]}}
+
+    print("Cozinha")
+    k = Client(base)
+    check(k.call("POST", "/api/auth/admin-login", {"username": "cozinha", "password": "errada"})[0] == 401, "password errada é recusada")
+    check(k.call("POST", "/api/auth/admin-login", {"username": "cozinha", "password": "segredo"})[0] == 200, "login da cozinha")
+    bad = {"notes": "", "dishes": {"carne": [{"name": "X"}], "peixe": [], "vegan": [{"name": "Y"}]}}
+    check(k.call("PUT", f"/api/admin/menus/{later}", bad)[0] == 400, "ementa sem Peixe é recusada (3 categorias obrigatórias)")
+    for d in (today.isoformat(), tomorrow, later):
+        check(k.call("PUT", f"/api/admin/menus/{d}", menu)[0] == 200, f"ementa publicada para {d}")
+
+    print("Colaborador")
+    u = Client(base)
+    check(u.call("GET", "/api/me/overview")[0] == 401, "sem sessão não vê ementas")
+    s, r = u.call("POST", "/api/auth/register", {"name": "Ana Teste", "email": "ana@exemplo.pt", "password": "123456"})
+    check(s == 200, "registo de colaborador")
+    check(u.call("POST", "/api/auth/register", {"name": "Ana", "email": "ANA@exemplo.pt", "password": "123456"})[0] == 409, "email duplicado é recusado")
+    s, ov = u.call("GET", "/api/me/overview")
+    check(s == 200 and len(ov["upcoming"]) == 2, "vê as ementas dos próximos dias")
+    later_menu = next(x for x in ov["upcoming"] if x["meal_date"] == later)
+    check(later_menu["open"], "ementa de depois de amanhã está aberta")
+    dish = later_menu["menu"]["dishes"]["peixe"][0]["id"]
+    s, r = u.call("PUT", f"/api/orders/{later}", {"dish_id": dish})
+    check(s == 200 and r["order"]["category"] == "peixe", "pedido registado")
+    for _ in range(50):
+        if RECEIVED:
+            break
+        time.sleep(0.1)
+    check(len(RECEIVED) == 1, "email enviado à cozinha automaticamente")
+    att = [p for p in RECEIVED[0].walk() if p.get_content_type() == "application/pdf"]
+    check(att and att[0].get_payload(decode=True).startswith(b"%PDF"), "email leva o PDF do pedido em anexo")
+    check(RECEIVED[0]["To"] == "cozinha@exemplo.pt", "destinatário é o KITCHEN_EMAIL")
+
+    tomorrow_menu = next(x for x in ov["upcoming"] if x["meal_date"] == tomorrow)
+    s, r = u.call("PUT", f"/api/orders/{tomorrow}", {"dish_id": tomorrow_menu["menu"]["dishes"]["carne"][0]["id"]})
+    tomorrow_accepted = timeutil.orders_open(today + timedelta(days=1))
+    if tomorrow_accepted:
+        check(s == 200, "antes das 18h00 o pedido para amanhã é aceite")
+    else:
+        check(s == 403 and "18h00" in r["detail"], "depois das 18h00 o pedido para amanhã é bloqueado com mensagem")
+
+    # Reserva para hoje (inserida diretamente, porque o prazo de hoje já passou)
+    from server import db
+    with db.session() as conn:
+        dish_today = db.menu_with_dishes(conn, today.isoformat())["dishes"]["vegan"][0]
+        uid = conn.execute("SELECT id FROM users WHERE email='ana@exemplo.pt'").fetchone()[0]
+        now = timeutil.iso_now()
+        conn.execute("INSERT INTO orders (user_id, meal_date, dish_id, category, dish_name, created_at, updated_at) "
+                     "VALUES (?,?,?,?,?,?,?)", (uid, today.isoformat(), dish_today["id"], "vegan", dish_today["name"], now, now))
+    s, r = u.call("POST", "/api/checkin")
+    check(s == 200 and r["order"]["confirmed_at"], "check-in no dia do almoço")
+    s, pdf = u.call("GET", f"/api/me/orders/{later}/pdf")
+    check(s == 200 and pdf.startswith(b"%PDF"), "colaborador descarrega o seu comprovativo")
+
+    print("Relatório da cozinha")
+    s, d = k.call("GET", f"/api/admin/day/{today.isoformat()}")
+    check(s == 200 and d["confirmed_totals"]["vegan"] == 1 and d["confirmed_totals"]["total"] == 1, "tempo real: 1 confirmado (Vegan)")
+    s, pdf = k.call("GET", f"/api/admin/report/{today.isoformat()}/pdf")
+    check(s == 200 and pdf.startswith(b"%PDF"), "PDF final de confirmações")
+    s, html = k.call("GET", f"/cozinha/imprimir?data={today.isoformat()}")
+    check(s == 200 and b"window.print" in html and b"Ana Teste" in html, "página de impressão A4")
+    before = len(RECEIVED)
+    s, r = k.call("POST", f"/api/admin/report/{today.isoformat()}/email")
+    check(s == 200 and len(RECEIVED) == before + 1, "PDF final enviado por email")
+    check(u.call("GET", "/api/admin/day/" + today.isoformat())[0] == 401, "colaborador não acede ao painel da cozinha")
+    check(k.call("DELETE", f"/api/admin/menus/{later}")[0] == 409, "não apaga ementa com reservas")
+
+    print("Administração")
+    a = Client(base)
+    check(a.call("POST", "/api/auth/sysadmin-login", {"username": "administrador", "password": "x"})[0] == 401, "password errada é recusada")
+    check(a.call("POST", "/api/auth/sysadmin-login", {"username": "administrador", "password": "mestre"})[0] == 200, "login de administrador")
+    check(k.call("GET", "/api/sys/users")[0] == 401, "cozinha não acede à Administração")
+    check(a.call("GET", f"/api/admin/day/{today.isoformat()}")[0] == 200, "administrador também abre o painel da cozinha")
+    s, r = a.call("POST", "/api/sys/users", {"name": "Rui Chefe", "email": "rui@exemplo.pt", "password": "cozinha1", "role": "kitchen"})
+    check(s == 200, "cria conta de cozinha")
+    s, r = a.call("POST", "/api/sys/users", {"name": "Bruno Novo", "email": "bruno@exemplo.pt", "password": "123456", "role": "user"})
+    check(s == 200, "cria conta de colaborador")
+    k2 = Client(base)
+    check(k2.call("POST", "/api/auth/admin-login", {"username": "rui@exemplo.pt", "password": "cozinha1"})[0] == 200, "conta de cozinha entra no painel da cozinha")
+    check(k2.call("GET", f"/api/admin/day/{today.isoformat()}")[0] == 200, "conta de cozinha vê os confirmados")
+    check(Client(base).call("POST", "/api/auth/login", {"email": "rui@exemplo.pt", "password": "cozinha1"})[0] == 403, "conta de cozinha não entra como colaborador")
+    users = a.call("GET", "/api/sys/users")[1]["users"]
+    bruno = next(x for x in users if x["email"] == "bruno@exemplo.pt")
+    check(a.call("PUT", f"/api/sys/users/{bruno['id']}", {"name": "Bruno Novo", "email": "bruno@exemplo.pt", "role": "user", "active": False})[0] == 200, "desativa conta")
+    check(Client(base).call("POST", "/api/auth/login", {"email": "bruno@exemplo.pt", "password": "123456"})[0] == 403, "conta desativada não entra")
+    rui = next(x for x in users if x["email"] == "rui@exemplo.pt")
+    a.call("PUT", f"/api/sys/users/{rui['id']}", {"name": "Rui Chefe", "email": "rui@exemplo.pt", "role": "kitchen", "active": False})
+    check(k2.call("GET", f"/api/admin/day/{today.isoformat()}")[0] == 401, "sessão de cozinha desativada deixa de funcionar")
+
+    check(a.call("POST", "/api/sys/email/recipients", {"email": "chefe@exemplo.pt", "name": "Chefe"})[0] == 200, "adiciona conta de email de destino")
+    check(a.call("POST", "/api/sys/email/recipients", {"email": "gestao@exemplo.pt", "receive_orders": False})[0] == 200, "adiciona conta só para relatórios")
+    check(a.call("PUT", "/api/sys/email/smtp", {"host": "127.0.0.1", "port": smtp_port, "user": "outra", "password": "p2",
+                                                "secure": False, "starttls": False, "sender": "refeitorio@exemplo.pt"})[0] == 200, "guarda conta de envio na app")
+    s, em = a.call("GET", "/api/sys/email")
+    check(em["smtp"]["source"] == "app" and em["effective_orders"] == ["chefe@exemplo.pt"], "pedidos vão só para as contas marcadas")
+    before = len(RECEIVED)
+    check(a.call("POST", "/api/sys/email/test", {"to": ""})[0] == 200 and len(RECEIVED) == before + 1, "email de teste enviado")
+    check(RECEIVED[-1]["To"] == "chefe@exemplo.pt", "teste vai para as contas de destino")
+    s, r = k.call("POST", f"/api/admin/report/{today.isoformat()}/email")
+    check(s == 200 and "gestao@exemplo.pt" in RECEIVED[-1]["To"] and "chefe@exemplo.pt" in RECEIVED[-1]["To"], "relatório vai para as contas de relatórios")
+
+    q = f"de={today.isoformat()}&ate={later}"
+    s, lst = a.call("GET", f"/api/sys/meals?{q}")
+    expected = 2 + (1 if tomorrow_accepted else 0)
+    check(s == 200 and lst["totals"]["total"] == expected and len(lst["per_day"]) == expected, "lista de refeições do período")
+    s, lst2 = a.call("GET", f"/api/sys/meals?{q}&categoria=peixe")
+    check(lst2["totals"]["total"] == 1, "filtro por categoria")
+    s, pdf2 = a.call("GET", f"/api/sys/meals/pdf?{q}")
+    check(s == 200 and pdf2.startswith(b"%PDF"), "lista em PDF")
+    s, csvb = a.call("GET", f"/api/sys/meals/csv?{q}")
+    check(s == 200 and "Ana Teste".encode() in csvb, "lista em Excel (CSV)")
+    s, page = a.call("GET", f"/admin/imprimir-lista?{q}")
+    check(s == 200 and b"window.print" in page, "lista pronta a imprimir (A4)")
+    before = len(RECEIVED)
+    check(a.call("POST", f"/api/sys/meals/email?{q}")[0] == 200 and len(RECEIVED) == before + 1, "lista enviada por email")
+    s, page = a.call("GET", "/admin/teste-impressora?tipo=a4")
+    check(s == 200 and b"window.print" in page, "página de teste de impressora A4")
+    s, page = a.call("GET", "/admin/teste-impressora?tipo=talao")
+    check(s == 200 and b"80mm" in page, "teste de talão 80 mm")
+    s, tp = a.call("GET", "/api/sys/printer-test.pdf")
+    check(s == 200 and tp.startswith(b"%PDF"), "PDF de teste de impressora")
+    print("Credenciais de Administração confirmadas por email")
+    import re as _re
+
+    def last_link(address):
+        msg = next(m for m in reversed(RECEIVED) if m["To"] == address)
+        body = msg.get_payload(decode=True).decode("utf-8")
+        return _re.search(r"/confirmar-email\?token=([\w-]+)", body).group(1)
+
+    n = Client(base)
+    check(n.call("GET", "/api/auth/sysadmin-setup")[1]["can_create"] is True, "sem administradores confirmados: pode criar credenciais")
+    check(n.call("POST", "/api/auth/sysadmin-register", {"name": "Marta Admin", "email": "marta@exemplo.pt", "password": "curta"})[0] == 400, "palavra-passe curta é recusada")
+    before = len(RECEIVED)
+    s, r = n.call("POST", "/api/auth/sysadmin-register", {"name": "Marta Admin", "email": "marta@exemplo.pt", "password": "segura123"})
+    check(s == 200 and len(RECEIVED) == before + 1 and RECEIVED[-1]["To"] == "marta@exemplo.pt", "email de confirmação enviado para a própria pessoa")
+    s, r = n.call("POST", "/api/auth/sysadmin-login", {"username": "marta@exemplo.pt", "password": "segura123"})
+    check(s == 403 and r.get("unverified"), "antes de confirmar não entra")
+    old_token = last_link("marta@exemplo.pt")
+    check(n.call("POST", "/api/auth/resend-confirmation", {"email": "marta@exemplo.pt"})[0] == 200, "reenvia email de confirmação")
+    new_token = last_link("marta@exemplo.pt")
+    check(new_token != old_token and n.call("GET", f"/confirmar-email?token={old_token}")[0] == 400, "link antigo deixa de valer")
+    check(n.call("GET", f"/confirmar-email?token={new_token}")[0] == 200, "link de confirmação ativa a conta")
+    check(n.call("GET", f"/confirmar-email?token={new_token}")[0] == 400, "link só pode ser usado uma vez")
+    check(n.call("POST", "/api/auth/sysadmin-login", {"username": "marta@exemplo.pt", "password": "segura123"})[0] == 200, "depois de confirmar entra na Administração")
+    check(n.call("GET", "/api/sys/users")[0] == 200, "acede às funções de Administração")
+    check(Client(base).call("GET", "/api/auth/sysadmin-setup")[1]["can_create"] is False, "depois disso já ninguém cria credenciais no ecrã de entrada")
+    check(Client(base).call("POST", "/api/auth/sysadmin-register", {"name": "Intruso", "email": "x@exemplo.pt", "password": "segura123"})[0] == 403, "nova criação no ecrã de entrada é recusada")
+    marta = next(x for x in n.call("GET", "/api/sys/users?role=sysadmin")[1]["users"] if x["email"] == "marta@exemplo.pt")
+    check(n.call("DELETE", f"/api/sys/users/{marta['id']}")[0] == 400, "não pode remover a própria conta")
+    before = len(RECEIVED)
+    s, r = n.call("POST", "/api/sys/users", {"name": "Paulo Admin", "email": "paulo@exemplo.pt", "password": "segura123", "role": "sysadmin"})
+    check(s == 200 and RECEIVED[-1]["To"] == "paulo@exemplo.pt", "administrador cria outra conta de Administração com confirmação por email")
+    check(Client(base).call("POST", "/api/auth/sysadmin-login", {"username": "paulo@exemplo.pt", "password": "segura123"})[0] == 403, "conta nova fica bloqueada até confirmar")
+    check(Client(base).call("GET", f"/confirmar-email?token={last_link('paulo@exemplo.pt')}")[0] == 200, "conta nova confirmada")
+    check(Client(base).call("POST", "/api/auth/sysadmin-login", {"username": "paulo@exemplo.pt", "password": "segura123"})[0] == 200, "conta nova entra")
+    check(Client(base).call("POST", "/api/auth/login", {"email": "paulo@exemplo.pt", "password": "segura123"})[0] == 403, "conta de Administração não entra como colaborador")
+
+    with open(Path(work) / "lista-teste.pdf", "wb") as f:
+        f.write(pdf2)
+    with open(Path(work) / "teste-impressora.pdf", "wb") as f:
+        f.write(tp)
+    print("  (PDFs de exemplo em", work + ")")
+
+    with open(Path(work) / "relatorio-teste.pdf", "wb") as f:
+        f.write(pdf if isinstance(pdf, bytes) else b"")
+    server.should_exit = True
+    smtp.shutdown()
+    print("\nTodos os testes passaram.")
+
+
+if __name__ == "__main__":
+    main()

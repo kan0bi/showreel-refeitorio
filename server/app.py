@@ -1,0 +1,910 @@
+"""SHOWREEL REFEITORIO — API (FastAPI) + entrega da PWA."""
+from __future__ import annotations
+
+import html
+import logging
+import re
+from contextlib import asynccontextmanager
+from datetime import date, timedelta
+from pathlib import Path
+
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import config, db, mailer, pdfs, security, settings, timeutil, verify
+from .db import CATEGORIES, CATEGORY_LABELS
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("refeitorio")
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init()
+    if not config.ADMIN_PASS:
+        log.warning("ADMIN_PASS não definido: o acesso da cozinha está desativado.")
+    if not config.SYSADMIN_PASS and verify.setup_open():
+        log.warning("Ainda não há conta de Administração: crie-a em «Administração → Criar credenciais» "
+                    "(confirmação por email).")
+    if not settings.configured():
+        log.warning("Email não configurado: os PDFs ficam guardados em %s", config.PDF_DIR)
+    yield
+
+
+app = FastAPI(title="SHOWREEL REFEITORIO", lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+@app.middleware("http")
+async def no_cache_api(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_handler(_request: Request, exc: RequestValidationError):
+    return JSONResponse(status_code=422, content={"detail": "Dados inválidos. Verifique os campos e tente novamente."})
+
+
+# --------------------------------------------------------------------------- auth helpers
+
+def _session(request: Request) -> dict | None:
+    return security.read_token(request.cookies.get(security.COOKIE_NAME))
+
+
+def require_user(request: Request) -> dict:
+    data = _session(request)
+    if not data or data.get("r") != "user":
+        raise HTTPException(401, "Sessão expirada. Inicie sessão novamente.")
+    with db.session() as conn:
+        user = conn.execute("SELECT id, name, email FROM users WHERE id = ? AND role = 'user' AND active = 1",
+                            (data.get("u"),)).fetchone()
+    if not user:
+        raise HTTPException(401, "Conta não encontrada ou desativada. Inicie sessão novamente.")
+    return dict(user)
+
+
+def _kitchen_account_ok(user_id: int | None) -> bool:
+    """Sessões de cozinha criadas por contas da base de dados têm de continuar ativas."""
+    if not user_id:
+        return True  # credenciais do .env
+    with db.session() as conn:
+        return bool(conn.execute("SELECT 1 FROM users WHERE id = ? AND role = 'kitchen' AND active = 1",
+                                 (user_id,)).fetchone())
+
+
+def require_admin(request: Request) -> bool:
+    """Painel da cozinha: cozinha ou Administração."""
+    data = _session(request)
+    if not data or data.get("r") not in ("admin", "sysadmin"):
+        raise HTTPException(401, "Acesso reservado à cozinha.")
+    if data.get("r") == "admin" and not _kitchen_account_ok(data.get("u")):
+        raise HTTPException(401, "Conta da cozinha desativada.")
+    return True
+
+
+def require_sysadmin(request: Request) -> bool:
+    data = _session(request)
+    if not data or data.get("r") != "sysadmin" or not _sysadmin_account_ok(data.get("u")):
+        raise HTTPException(401, "Acesso reservado à Administração.")
+    return True
+
+
+def _sysadmin_account_ok(user_id: int | None) -> bool:
+    """Contas de Administração da base de dados têm de estar ativas e com o email confirmado."""
+    if not user_id:
+        return True  # credenciais do .env (ou modo de teste)
+    with db.session() as conn:
+        return bool(conn.execute("SELECT 1 FROM users WHERE id = ? AND role = 'sysadmin' AND active = 1 "
+                                 "AND email_verified = 1", (user_id,)).fetchone())
+
+
+def _set_session(response: Response, role: str, user_id: int | None = None) -> None:
+    response.set_cookie(
+        security.COOKIE_NAME, security.make_token(role, user_id),
+        max_age=config.SESSION_DAYS * 86400, httponly=True, samesite="lax",
+        secure=config.COOKIE_SECURE, path="/",
+    )
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "?"
+
+
+def _parse_date(value: str) -> date:
+    try:
+        return timeutil.parse_date(value)
+    except ValueError:
+        raise HTTPException(400, "Data inválida.")
+
+
+def _deadline_message(meal: date) -> str:
+    dl = timeutil.deadline_for(meal)
+    return (f"O prazo para pedidos e alterações encerrou às {dl.strftime('%Hh%M')} de "
+            f"{timeutil.long_date(dl.date())}. Já não é possível reservar ou alterar o almoço de "
+            f"{timeutil.short_date(meal)}.")
+
+
+# --------------------------------------------------------------------------- models
+
+class RegisterIn(BaseModel):
+    name: str
+    email: str
+    password: str
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+class AdminLoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class OrderIn(BaseModel):
+    dish_id: int
+
+
+class DishIn(BaseModel):
+    id: int | None = None
+    name: str
+
+
+class MenuIn(BaseModel):
+    notes: str = ""
+    dishes: dict[str, list[DishIn]]
+
+
+# --------------------------------------------------------------------------- sessão
+
+@app.get("/api/session")
+def get_session(request: Request):
+    data = _session(request)
+    base = {"deadline_hour": config.ORDER_DEADLINE_HOUR, "server_time": timeutil.iso_now(),
+            "demo": config.DEMO_MODE}
+    if data and data.get("r") == "sysadmin" and _sysadmin_account_ok(data.get("u")):
+        name, uid = "Administrador", data.get("u")
+        if uid:
+            with db.session() as conn:
+                row = conn.execute("SELECT name FROM users WHERE id = ?", (uid,)).fetchone()
+            name = row["name"] if row else name
+        return {**base, "role": "sysadmin", "user": {"name": name, "id": uid}}
+    if data and data.get("r") == "admin" and _kitchen_account_ok(data.get("u")):
+        name = "Cozinha"
+        if data.get("u"):
+            with db.session() as conn:
+                row = conn.execute("SELECT name FROM users WHERE id = ?", (data.get("u"),)).fetchone()
+            name = row["name"] if row else name
+        return {**base, "role": "admin", "user": {"name": name}}
+    if data and data.get("r") == "user":
+        with db.session() as conn:
+            user = conn.execute("SELECT id, name, email FROM users WHERE id = ? AND role = 'user' AND active = 1",
+                                (data.get("u"),)).fetchone()
+        if user:
+            return {**base, "role": "user", "user": dict(user)}
+    return {**base, "role": None, "user": None}
+
+
+@app.post("/api/auth/register")
+def register(body: RegisterIn, response: Response):
+    name = " ".join(body.name.split())
+    email = body.email.strip().lower()
+    if len(name) < 2 or len(name) > 80:
+        raise HTTPException(400, "Indique o seu nome (2 a 80 caracteres).")
+    if not EMAIL_RE.match(email) or len(email) > 120:
+        raise HTTPException(400, "Indique um email válido.")
+    if len(body.password) < 6:
+        raise HTTPException(400, "A palavra-passe deve ter pelo menos 6 caracteres.")
+    with db.session() as conn:
+        if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+            raise HTTPException(409, "Já existe uma conta com este email. Inicie sessão.")
+        cur = conn.execute(
+            "INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+            (name, email, security.hash_password(body.password), timeutil.iso_now()),
+        )
+        user_id = cur.lastrowid
+    _set_session(response, "user", user_id)
+    return {"ok": True, "user": {"id": user_id, "name": name, "email": email}}
+
+
+@app.post("/api/auth/login")
+def login(body: LoginIn, request: Request, response: Response):
+    ip = _client_ip(request)
+    if security.too_many_attempts(ip):
+        raise HTTPException(429, "Demasiadas tentativas. Aguarde alguns minutos.")
+    with db.session() as conn:
+        user = conn.execute("SELECT * FROM users WHERE email = ?", (body.email.strip().lower(),)).fetchone()
+    if not user or not security.verify_password(body.password, user["password_hash"]):
+        security.register_failure(ip)
+        raise HTTPException(401, "Email ou palavra-passe incorretos.")
+    security.clear_failures(ip)
+    if user["role"] == "kitchen":
+        raise HTTPException(403, "Esta conta é da cozinha: entre em «Acesso da cozinha».")
+    if user["role"] == "sysadmin":
+        raise HTTPException(403, "Esta conta é de Administração: entre em «Administração».")
+    if not user["active"]:
+        raise HTTPException(403, "Esta conta está desativada. Fale com a Administração.")
+    _set_session(response, "user", user["id"])
+    return {"ok": True, "user": {"id": user["id"], "name": user["name"], "email": user["email"]}}
+
+
+@app.post("/api/auth/admin-login")
+def admin_login(body: AdminLoginIn, request: Request, response: Response):
+    ip = _client_ip(request)
+    if security.too_many_attempts(ip):
+        raise HTTPException(429, "Demasiadas tentativas. Aguarde alguns minutos.")
+    # 1) credenciais principais do .env (ADMIN_USER / ADMIN_PASS)
+    if security.check_admin(body.username, body.password):
+        security.clear_failures(ip)
+        _set_session(response, "admin")
+        return {"ok": True}
+    # 2) contas de cozinha criadas na Administração (entram com o email)
+    with db.session() as conn:
+        user = conn.execute("SELECT * FROM users WHERE email = ? AND role = 'kitchen'",
+                            (body.username.strip().lower(),)).fetchone()
+    if user and security.verify_password(body.password, user["password_hash"]):
+        if not user["active"]:
+            raise HTTPException(403, "Esta conta da cozinha está desativada.")
+        security.clear_failures(ip)
+        _set_session(response, "admin", user["id"])
+        return {"ok": True}
+    security.register_failure(ip)
+    raise HTTPException(401, "Credenciais da cozinha incorretas.")
+
+
+@app.post("/api/auth/sysadmin-login")
+def sysadmin_login(body: AdminLoginIn, request: Request, response: Response):
+    ip = _client_ip(request)
+    if security.too_many_attempts(ip):
+        raise HTTPException(429, "Demasiadas tentativas. Aguarde alguns minutos.")
+    # 1) credenciais do .env (SYSADMIN_USER / SYSADMIN_PASS), se definidas
+    if security.check_sysadmin(body.username, body.password):
+        security.clear_failures(ip)
+        _set_session(response, "sysadmin")
+        return {"ok": True}
+    # 2) credenciais criadas na app (entram com o email) — só depois de confirmadas por email
+    with db.session() as conn:
+        user = conn.execute("SELECT * FROM users WHERE email = ? AND role = 'sysadmin'",
+                            (body.username.strip().lower(),)).fetchone()
+    if user and security.verify_password(body.password, user["password_hash"]):
+        security.clear_failures(ip)
+        if not user["active"]:
+            raise HTTPException(403, "Esta conta de Administração está desativada.")
+        if not user["email_verified"]:
+            return JSONResponse(status_code=403, content={
+                "detail": "Ainda não confirmou o seu email. Abra o link que lhe enviámos ou peça um novo email.",
+                "unverified": True, "email": user["email"]})
+        _set_session(response, "sysadmin", user["id"])
+        return {"ok": True}
+    security.register_failure(ip)
+    raise HTTPException(401, "Credenciais de Administração incorretas.")
+
+
+class SysRegisterIn(BaseModel):
+    name: str
+    email: str
+    password: str
+
+
+class EmailIn(BaseModel):
+    email: str
+
+
+@app.get("/api/auth/sysadmin-setup")
+def sysadmin_setup():
+    return {"can_create": verify.setup_open()}
+
+
+@app.post("/api/auth/sysadmin-register")
+def sysadmin_register(body: SysRegisterIn, request: Request):
+    """Criação das credenciais de Administração no ecrã de entrada (só enquanto não houver nenhuma confirmada)."""
+    ip = _client_ip(request)
+    if security.too_many_attempts(ip):
+        raise HTTPException(429, "Demasiadas tentativas. Aguarde alguns minutos.")
+    if not verify.setup_open():
+        raise HTTPException(403, "Já existe uma conta de Administração. Peça a um administrador para criar a sua.")
+    name = " ".join(body.name.split())
+    email = body.email.strip().lower()
+    if len(name) < 2 or len(name) > 80:
+        raise HTTPException(400, "Indique o seu nome (2 a 80 caracteres).")
+    if not EMAIL_RE.match(email):
+        raise HTTPException(400, "Indique um email válido.")
+    if len(body.password) < 8:
+        raise HTTPException(400, "A palavra-passe de Administração deve ter pelo menos 8 caracteres.")
+    with db.session() as conn:
+        existing = conn.execute("SELECT id, role, email_verified FROM users WHERE email = ?", (email,)).fetchone()
+        if existing and not (existing["role"] == "sysadmin" and not existing["email_verified"]):
+            raise HTTPException(409, "Já existe uma conta com este email.")
+        if existing:  # pedido anterior por confirmar: substitui
+            conn.execute("UPDATE users SET name = ?, password_hash = ? WHERE id = ?",
+                         (name, security.hash_password(body.password), existing["id"]))
+            user_id = existing["id"]
+        else:
+            user_id = conn.execute(
+                "INSERT INTO users (name, email, password_hash, created_at, role, email_verified) "
+                "VALUES (?,?,?,?, 'sysadmin', 0)",
+                (name, email, security.hash_password(body.password), timeutil.iso_now())).lastrowid
+    try:
+        result = verify.send(request, user_id)
+    except mailer.MailError as exc:
+        with db.session() as conn:
+            conn.execute("DELETE FROM users WHERE id = ? AND email_verified = 0", (user_id,))
+        raise HTTPException(502, f"Não foi possível enviar o email de confirmação ({exc}). "
+                                 "A conta não foi criada. Configure o email (SMTP) no ficheiro .env e tente de novo.")
+    return {"ok": True, **result}
+
+
+@app.post("/api/auth/resend-confirmation")
+def resend_confirmation(body: EmailIn, request: Request):
+    ip = _client_ip(request)
+    if security.too_many_attempts(ip):
+        raise HTTPException(429, "Demasiadas tentativas. Aguarde alguns minutos.")
+    security.register_failure(ip)  # limita reenvios repetidos
+    with db.session() as conn:
+        user = conn.execute("SELECT id FROM users WHERE email = ? AND role = 'sysadmin' AND email_verified = 0",
+                            (body.email.strip().lower(),)).fetchone()
+    generic = {"ok": True, "sent": True, "link": None,
+               "message": "Se existir uma conta por confirmar com este email, enviámos um novo link de confirmação."}
+    if not user:
+        return generic
+    try:
+        result = verify.send(request, user["id"])
+    except mailer.MailError as exc:
+        raise HTTPException(502, str(exc))
+    return {"ok": True, **result} if result.get("link") else generic
+
+
+@app.get("/confirmar-email", response_class=HTMLResponse)
+def confirm_email(token: str = ""):
+    ok, message = verify.confirm(token)
+    icon, title = ("✅", "Email confirmado") if ok else ("⚠️", "Não foi possível confirmar")
+    page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} — SHOWREEL REFEITORIO</title>
+<link rel="stylesheet" href="/static/css/styles.css"></head><body>
+<header class="topbar"><div class="topbar-inner"><a class="brand" href="/"><span class="brand-text"><b>SHOWREEL</b><i>REFEITORIO</i></span></a></div>
+<div class="filmstrip"></div></header>
+<main class="container"><div class="auth-wrap"><div class="card center" style="margin-top:30px">
+<div style="font-size:3rem">{icon}</div><h1>{title}</h1><p>{html.escape(message)}</p>
+<a class="btn btn-accent btn-block" href="/#/admin">Ir para a Administração</a></div></div></main></body></html>"""
+    return HTMLResponse(page, status_code=200 if ok else 400)
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response):
+    response.delete_cookie(security.COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- colaboradores
+
+def _order_for(conn, user_id: int, meal_date: str) -> dict | None:
+    row = conn.execute(
+        "SELECT id, meal_date, dish_id, category, dish_name, created_at, updated_at, confirmed_at "
+        "FROM orders WHERE user_id = ? AND meal_date = ?", (user_id, meal_date)).fetchone()
+    return dict(row) if row else None
+
+
+@app.get("/api/me/overview")
+def overview(user: dict = Depends(require_user)):
+    today = timeutil.today()
+    now = timeutil.now()
+    with db.session() as conn:
+        today_order = _order_for(conn, user["id"], today.isoformat())
+        rows = conn.execute(
+            "SELECT meal_date FROM menus WHERE meal_date > ? ORDER BY meal_date LIMIT 7",
+            (today.isoformat(),)).fetchall()
+        upcoming = []
+        for r in rows:
+            meal = date.fromisoformat(r["meal_date"])
+            dl = timeutil.deadline_for(meal)
+            upcoming.append({
+                "menu": db.menu_with_dishes(conn, r["meal_date"]),
+                "meal_date": r["meal_date"],
+                "long_date": timeutil.long_date(meal),
+                "deadline": dl.isoformat(timespec="minutes"),
+                "deadline_label": f"{timeutil.WEEKDAYS[dl.weekday()]}, {dl.strftime('%d/%m')} às {dl.strftime('%Hh%M')}",
+                "open": now < dl,
+                "closed_message": None if now < dl else _deadline_message(meal),
+                "my_order": _order_for(conn, user["id"], r["meal_date"]),
+            })
+    tomorrow = today + timedelta(days=1)
+    return {
+        "user": user,
+        "server_time": now.isoformat(timespec="seconds"),
+        "today": today.isoformat(),
+        "today_long": timeutil.long_date(today),
+        "today_order": today_order,
+        "tomorrow": tomorrow.isoformat(),
+        "tomorrow_long": timeutil.long_date(tomorrow),
+        "tomorrow_published": any(u["meal_date"] == tomorrow.isoformat() for u in upcoming),
+        "upcoming": upcoming,
+    }
+
+
+def _full_order(conn, order_id: int) -> dict | None:
+    row = conn.execute(
+        """SELECT o.*, u.name AS user_name, u.email AS user_email
+             FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id = ?""", (order_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def _store_pdf(sub: str, filename: str, data: bytes) -> Path:
+    folder = config.PDF_DIR / sub
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / filename
+    path.write_bytes(data)
+    return path
+
+
+def process_order_email(order_id: int, action: str) -> None:
+    """Gera o PDF do pedido, guarda-o e envia-o à cozinha. Corre logo após o pedido."""
+    with db.session() as conn:
+        order = _full_order(conn, order_id)
+    if not order:
+        return
+    data = pdfs.order_pdf(order, action)
+    stamp = timeutil.now().strftime("%Y%m%d-%H%M%S")
+    filename = f"pedido-{order['meal_date']}-{order['id']}-{stamp}.pdf"
+    _store_pdf(f"pedidos/{order['meal_date']}", filename, data)
+    status, error = "enviado", ""
+    if not settings.configured("orders"):
+        status, error = "nao_configurado", "Email não configurado (PDF guardado no servidor)."
+    else:
+        meal = date.fromisoformat(order["meal_date"])
+        try:
+            mailer.send(
+                subject=f"[Refeitório] {action}: {order['user_name']} — {timeutil.short_date(meal)} — "
+                        f"{CATEGORY_LABELS[order['category']]}",
+                body=(f"{action}\n\n"
+                      f"Nome: {order['user_name']} <{order['user_email']}>\n"
+                      f"Data da refeição: {timeutil.long_date(meal)}\n"
+                      f"Categoria: {CATEGORY_LABELS[order['category']]}\n"
+                      f"Prato: {order['dish_name']}\n"
+                      f"Hora do registo: {timeutil.fmt_datetime(order['updated_at'])}\n\n"
+                      "Segue em anexo o comprovativo em PDF.\n— SHOWREEL REFEITORIO"),
+                attachments=[(filename, data)],
+            )
+        except mailer.MailError as exc:
+            status, error = "erro", str(exc)
+            log.error("Pedido %s: %s", order_id, exc)
+    with db.session() as conn:
+        conn.execute("UPDATE orders SET email_status = ?, email_error = ? WHERE id = ?", (status, error, order_id))
+
+
+def send_cancel_email(name: str, email: str, meal_date: str, category: str, dish: str) -> None:
+    if not settings.configured("orders"):
+        return
+    meal = date.fromisoformat(meal_date)
+    try:
+        mailer.send(
+            subject=f"[Refeitório] Pedido cancelado: {name} — {timeutil.short_date(meal)}",
+            body=(f"Pedido cancelado pelo colaborador.\n\nNome: {name} <{email}>\n"
+                  f"Data da refeição: {timeutil.long_date(meal)}\n"
+                  f"Prato anulado: {CATEGORY_LABELS.get(category, category)} — {dish}\n"
+                  f"Hora do cancelamento: {timeutil.now().strftime('%d/%m/%Y %H:%M:%S')}\n\n— SHOWREEL REFEITORIO"),
+        )
+    except mailer.MailError as exc:
+        log.error("Cancelamento %s/%s: %s", email, meal_date, exc)
+
+
+@app.put("/api/orders/{meal_date}")
+def place_order(meal_date: str, body: OrderIn, background: BackgroundTasks,
+                user: dict = Depends(require_user)):
+    meal = _parse_date(meal_date)
+    if not timeutil.orders_open(meal):
+        raise HTTPException(403, _deadline_message(meal))
+    now_iso = timeutil.iso_now()
+    with db.session() as conn:
+        menu = db.menu_with_dishes(conn, meal.isoformat())
+        if not menu:
+            raise HTTPException(404, "Ainda não existe ementa publicada para este dia.")
+        dish = conn.execute("SELECT id, category, name FROM dishes WHERE id = ? AND menu_id = ?",
+                            (body.dish_id, menu["id"])).fetchone()
+        if not dish:
+            raise HTTPException(400, "O prato escolhido já não está disponível. Atualize a página.")
+        existing = _order_for(conn, user["id"], meal.isoformat())
+        if existing and existing["dish_id"] == dish["id"]:
+            return {"ok": True, "changed": False, "order": existing,
+                    "message": "Este prato já estava reservado."}
+        if existing:
+            conn.execute(
+                "UPDATE orders SET dish_id=?, category=?, dish_name=?, updated_at=?, "
+                "email_status='a_enviar', email_error='' WHERE id=?",
+                (dish["id"], dish["category"], dish["name"], now_iso, existing["id"]))
+            order_id, action = existing["id"], "Alteração de pedido"
+        else:
+            cur = conn.execute(
+                "INSERT INTO orders (user_id, meal_date, dish_id, category, dish_name, created_at, updated_at, "
+                "email_status) VALUES (?,?,?,?,?,?,?, 'a_enviar')",
+                (user["id"], meal.isoformat(), dish["id"], dish["category"], dish["name"], now_iso, now_iso))
+            order_id, action = cur.lastrowid, "Novo pedido"
+        order = _order_for(conn, user["id"], meal.isoformat())
+    background.add_task(process_order_email, order_id, action)
+    return {"ok": True, "changed": True, "order": order,
+            "message": "Pedido registado! A cozinha vai receber o comprovativo em PDF por email."}
+
+
+@app.delete("/api/orders/{meal_date}")
+def cancel_order(meal_date: str, background: BackgroundTasks, user: dict = Depends(require_user)):
+    meal = _parse_date(meal_date)
+    if not timeutil.orders_open(meal):
+        raise HTTPException(403, _deadline_message(meal))
+    with db.session() as conn:
+        existing = _order_for(conn, user["id"], meal.isoformat())
+        if not existing:
+            raise HTTPException(404, "Não existe reserva para este dia.")
+        conn.execute("DELETE FROM orders WHERE id = ?", (existing["id"],))
+    background.add_task(send_cancel_email, user["name"], user["email"], meal.isoformat(),
+                        existing["category"], existing["dish_name"])
+    return {"ok": True, "message": "Reserva cancelada. A cozinha foi informada."}
+
+
+@app.post("/api/checkin")
+def checkin(user: dict = Depends(require_user)):
+    today = timeutil.today().isoformat()
+    with db.session() as conn:
+        order = _order_for(conn, user["id"], today)
+        if not order:
+            raise HTTPException(404, "Não tem reserva de almoço para hoje.")
+        if not order["confirmed_at"]:
+            conn.execute("UPDATE orders SET confirmed_at = ? WHERE id = ?", (timeutil.iso_now(), order["id"]))
+            order = _order_for(conn, user["id"], today)
+    return {"ok": True, "order": order, "message": "Almoço confirmado. Bom apetite!"}
+
+
+@app.get("/api/me/orders/{meal_date}/pdf")
+def my_order_pdf(meal_date: str, user: dict = Depends(require_user)):
+    meal = _parse_date(meal_date)
+    with db.session() as conn:
+        order = _order_for(conn, user["id"], meal.isoformat())
+        if not order:
+            raise HTTPException(404, "Não existe reserva para este dia.")
+        full = _full_order(conn, order["id"])
+    data = pdfs.order_pdf(full, "Comprovativo de pedido")
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="pedido-{meal.isoformat()}.pdf"'})
+
+
+# --------------------------------------------------------------------------- cozinha
+
+@app.get("/api/admin/status")
+def admin_status(_: bool = Depends(require_admin)):
+    with db.session() as conn:
+        users = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'user'").fetchone()[0]
+    return {
+        "smtp_configured": settings.configured(),
+        "smtp_host": settings.mail().host,
+        "kitchen_email": ", ".join(settings.recipients("orders")),
+        "deadline_hour": config.ORDER_DEADLINE_HOUR,
+        "timezone": config.TIMEZONE,
+        "users": users,
+        "today": timeutil.today().isoformat(),
+        "tomorrow": (timeutil.today() + timedelta(days=1)).isoformat(),
+        "server_time": timeutil.iso_now(),
+    }
+
+
+@app.get("/api/admin/menus")
+def admin_menus(_: bool = Depends(require_admin)):
+    since = (timeutil.today() - timedelta(days=30)).isoformat()
+    with db.session() as conn:
+        rows = conn.execute(
+            """SELECT m.meal_date,
+                      (SELECT COUNT(*) FROM orders o WHERE o.meal_date = m.meal_date) AS orders
+                 FROM menus m WHERE m.meal_date >= ? ORDER BY m.meal_date DESC""", (since,)).fetchall()
+        result = []
+        for r in rows:
+            menu = db.menu_with_dishes(conn, r["meal_date"])
+            meal = date.fromisoformat(r["meal_date"])
+            result.append({**menu, "orders": r["orders"], "long_date": timeutil.long_date(meal),
+                           "open": timeutil.orders_open(meal)})
+    return {"menus": result}
+
+
+@app.get("/api/admin/menus/{meal_date}")
+def admin_menu(meal_date: str, _: bool = Depends(require_admin)):
+    meal = _parse_date(meal_date)
+    with db.session() as conn:
+        menu = db.menu_with_dishes(conn, meal.isoformat())
+        count = conn.execute("SELECT COUNT(*) FROM orders WHERE meal_date = ?", (meal.isoformat(),)).fetchone()[0]
+    return {"menu": menu, "orders": count, "long_date": timeutil.long_date(meal),
+            "open": timeutil.orders_open(meal)}
+
+
+@app.put("/api/admin/menus/{meal_date}")
+def save_menu(meal_date: str, body: MenuIn, _: bool = Depends(require_admin)):
+    meal = _parse_date(meal_date)
+    if meal < timeutil.today():
+        raise HTTPException(400, "Não é possível alterar ementas de dias passados.")
+    cleaned: dict[str, list[DishIn]] = {}
+    for cat in CATEGORIES:
+        items = [DishIn(id=d.id, name=" ".join(d.name.split())) for d in body.dishes.get(cat, [])]
+        items = [d for d in items if d.name]
+        if not items:
+            raise HTTPException(400, f"A categoria {CATEGORY_LABELS[cat]} é obrigatória: indique pelo menos um prato.")
+        if len(items) > 10:
+            raise HTTPException(400, f"Máximo de 10 pratos na categoria {CATEGORY_LABELS[cat]}.")
+        if any(len(d.name) > 120 for d in items):
+            raise HTTPException(400, "O nome de cada prato pode ter no máximo 120 caracteres.")
+        cleaned[cat] = items
+    now_iso = timeutil.iso_now()
+    removed_with_orders = 0
+    with db.session() as conn:
+        menu = conn.execute("SELECT id FROM menus WHERE meal_date = ?", (meal.isoformat(),)).fetchone()
+        if menu:
+            menu_id = menu["id"]
+            conn.execute("UPDATE menus SET notes = ?, updated_at = ? WHERE id = ?",
+                         (body.notes.strip()[:300], now_iso, menu_id))
+        else:
+            menu_id = conn.execute(
+                "INSERT INTO menus (meal_date, notes, created_at, updated_at) VALUES (?,?,?,?)",
+                (meal.isoformat(), body.notes.strip()[:300], now_iso, now_iso)).lastrowid
+        existing = {r["id"]: dict(r) for r in conn.execute(
+            "SELECT id, category, name FROM dishes WHERE menu_id = ?", (menu_id,)).fetchall()}
+        kept: set[int] = set()
+        for cat, items in cleaned.items():
+            for pos, d in enumerate(items):
+                if d.id and d.id in existing and existing[d.id]["category"] == cat:
+                    kept.add(d.id)
+                    conn.execute("UPDATE dishes SET name = ?, position = ? WHERE id = ?", (d.name, pos, d.id))
+                    # correções ao nome do prato refletem-se nas reservas existentes
+                    conn.execute("UPDATE orders SET dish_name = ? WHERE dish_id = ?", (d.name, d.id))
+                else:
+                    conn.execute("INSERT INTO dishes (menu_id, category, name, position) VALUES (?,?,?,?)",
+                                 (menu_id, cat, d.name, pos))
+        for dish_id in set(existing) - kept:
+            removed_with_orders += conn.execute(
+                "SELECT COUNT(*) FROM orders WHERE dish_id = ?", (dish_id,)).fetchone()[0]
+            conn.execute("DELETE FROM dishes WHERE id = ?", (dish_id,))
+        saved = db.menu_with_dishes(conn, meal.isoformat())
+    msg = f"Ementa de {timeutil.short_date(meal)} publicada."
+    if removed_with_orders:
+        msg += (f" Atenção: {removed_with_orders} reserva(s) eram de pratos removidos e mantêm o prato "
+                "original — avise os colaboradores.")
+    return {"ok": True, "menu": saved, "message": msg}
+
+
+@app.delete("/api/admin/menus/{meal_date}")
+def delete_menu(meal_date: str, _: bool = Depends(require_admin)):
+    meal = _parse_date(meal_date)
+    with db.session() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM orders WHERE meal_date = ?", (meal.isoformat(),)).fetchone()[0]
+        if count:
+            raise HTTPException(409, f"Não é possível apagar: existem {count} reserva(s) para este dia.")
+        conn.execute("DELETE FROM menus WHERE meal_date = ?", (meal.isoformat(),))
+    return {"ok": True, "message": "Ementa apagada."}
+
+
+@app.get("/api/admin/day/{meal_date}")
+def admin_day(meal_date: str, _: bool = Depends(require_admin)):
+    meal = _parse_date(meal_date)
+    with db.session() as conn:
+        orders = db.day_orders(conn, meal.isoformat())
+        menu = db.menu_with_dishes(conn, meal.isoformat())
+    return {
+        "meal_date": meal.isoformat(),
+        "long_date": timeutil.long_date(meal),
+        "is_today": meal == timeutil.today(),
+        "open": timeutil.orders_open(meal),
+        "deadline": timeutil.deadline_for(meal).isoformat(timespec="minutes"),
+        "menu": menu,
+        "orders": orders,
+        "confirmed_totals": db.totals(orders, only_confirmed=True),
+        "reserved_totals": db.totals(orders, only_confirmed=False),
+        "server_time": timeutil.iso_now(),
+    }
+
+
+def _report(meal: date) -> tuple[bytes, str]:
+    with db.session() as conn:
+        orders = db.day_orders(conn, meal.isoformat())
+    return pdfs.confirmations_pdf(meal.isoformat(), orders), f"confirmados-{meal.isoformat()}.pdf"
+
+
+@app.get("/api/admin/report/{meal_date}/pdf")
+def report_pdf(meal_date: str, download: int = 0, _: bool = Depends(require_admin)):
+    meal = _parse_date(meal_date)
+    data, filename = _report(meal)
+    disposition = "attachment" if download else "inline"
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'{disposition}; filename="{filename}"'})
+
+
+@app.post("/api/admin/report/{meal_date}/email")
+def report_email(meal_date: str, _: bool = Depends(require_admin)):
+    meal = _parse_date(meal_date)
+    data, filename = _report(meal)
+    _store_pdf(f"relatorios/{meal.isoformat()}", filename, data)
+    with db.session() as conn:
+        totals = db.totals(db.day_orders(conn, meal.isoformat()), only_confirmed=True)
+    try:
+        sent_to = mailer.send(
+            subject=f"[Refeitório] Almoços confirmados — {timeutil.short_date(meal)} ({totals['total']})",
+            body=(f"Relatório de almoços confirmados de {timeutil.long_date(meal)}.\n\n"
+                  f"Carne: {totals['carne']}\nPeixe: {totals['peixe']}\nVegan: {totals['vegan']}\n"
+                  f"Total: {totals['total']}\n\nSegue o PDF em anexo.\n— SHOWREEL REFEITORIO"),
+            attachments=[(filename, data)], kind="reports",
+        )
+    except mailer.MailError as exc:
+        raise HTTPException(502, str(exc))
+    return {"ok": True, "message": f"PDF enviado para {', '.join(sent_to)}."}
+
+
+@app.post("/api/admin/orders/{order_id}/resend")
+def resend_order(order_id: int, _: bool = Depends(require_admin)):
+    with db.session() as conn:
+        if not _full_order(conn, order_id):
+            raise HTTPException(404, "Pedido não encontrado.")
+    process_order_email(order_id, "Reenvio de pedido")
+    with db.session() as conn:
+        order = _full_order(conn, order_id)
+    if order["email_status"] == "enviado":
+        return {"ok": True, "message": "Email reenviado para a cozinha."}
+    raise HTTPException(502, order["email_error"] or "Não foi possível enviar o email.")
+
+
+@app.post("/api/admin/test-email")
+def test_email(_: bool = Depends(require_admin)):
+    try:
+        sent_to = mailer.send("[Refeitório] Teste de email",
+                              "Este é um email de teste da aplicação SHOWREEL REFEITORIO.\n"
+                              "A configuração SMTP está a funcionar.")
+    except mailer.MailError as exc:
+        raise HTTPException(502, str(exc))
+    return {"ok": True, "message": f"Email de teste enviado para {', '.join(sent_to)}."}
+
+
+@app.get("/api/admin/users")
+def admin_users(_: bool = Depends(require_admin)):
+    with db.session() as conn:
+        rows = conn.execute(
+            """SELECT u.id, u.name, u.email, u.created_at,
+                      (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders
+                 FROM users u WHERE u.role = 'user' ORDER BY u.name COLLATE NOCASE""").fetchall()
+    return {"users": [dict(r) for r in rows]}
+
+
+@app.delete("/api/admin/users/{user_id}")
+def delete_user(user_id: int, _: bool = Depends(require_admin)):
+    with db.session() as conn:
+        conn.execute("DELETE FROM users WHERE id = ? AND role = 'user'", (user_id,))
+    return {"ok": True, "message": "Colaborador removido."}
+
+
+# --------------------------------------------------------------------------- impressão A4
+
+@app.get("/cozinha/imprimir", response_class=HTMLResponse)
+def print_view(request: Request, data: str = ""):
+    session = _session(request)
+    if not session or session.get("r") not in ("admin", "sysadmin"):
+        return RedirectResponse("/#/cozinha", status_code=303)
+    meal = _parse_date(data) if data else timeutil.today()
+    with db.session() as conn:
+        orders = db.day_orders(conn, meal.isoformat())
+    confirmed = [o for o in orders if o["confirmed_at"]]
+    pending = [o for o in orders if not o["confirmed_at"]]
+    totals = db.totals(orders, only_confirmed=True)
+    e = html.escape
+
+    rows = "".join(
+        f"<tr><td>{i}</td><td>{e(o['user_name'])}</td>"
+        f"<td><span class='cat {o['category']}'>{CATEGORY_LABELS[o['category']]}</span></td>"
+        f"<td>{e(o['dish_name'])}</td><td>{timeutil.fmt_time(o['confirmed_at'])}</td></tr>"
+        for i, o in enumerate(confirmed, start=1)
+    ) or "<tr><td colspan='5' class='empty'>Ainda não há almoços confirmados para este dia.</td></tr>"
+
+    per_dish_html = ""
+    for cat in CATEGORIES:
+        counts: dict[str, int] = {}
+        for o in confirmed:
+            if o["category"] == cat:
+                counts[o["dish_name"]] = counts.get(o["dish_name"], 0) + 1
+        items = "".join(f"<li>{n} × {e(name)}</li>" for name, n in counts.items()) or "<li>—</li>"
+        per_dish_html += f"<div class='dish {cat}'><h3>{CATEGORY_LABELS[cat]}: {totals[cat]}</h3><ul>{items}</ul></div>"
+
+    pending_html = ""
+    if pending:
+        names = ", ".join(f"{e(o['user_name'])} ({CATEGORY_LABELS[o['category']]})" for o in pending)
+        pending_html = f"<p class='pending'><strong>Reservas sem confirmação ({len(pending)}):</strong> {names}</p>"
+
+    page = f"""<!doctype html>
+<html lang="pt-PT"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Almoços confirmados — {timeutil.short_date(meal)}</title>
+<link rel="stylesheet" href="/static/css/print.css">
+</head><body>
+<div class="toolbar no-print">
+  <button onclick="window.print()">🖨️ Imprimir</button>
+  <a href="/api/admin/report/{meal.isoformat()}/pdf?download=1">⬇️ Descarregar PDF</a>
+  <button onclick="window.close()">Fechar</button>
+</div>
+<main class="sheet">
+  <header class="brand"><div><strong>SHOWREEL</strong> <span>REFEITORIO</span></div>
+  <small>Relatório de almoços confirmados</small></header>
+  <h1>Almoços confirmados</h1>
+  <p class="date">{e(timeutil.long_date(meal).capitalize())}</p>
+  <section class="totals">
+    <div class="box carne"><span>Carne</span><b>{totals['carne']}</b></div>
+    <div class="box peixe"><span>Peixe</span><b>{totals['peixe']}</b></div>
+    <div class="box vegan"><span>Vegan</span><b>{totals['vegan']}</b></div>
+    <div class="box total"><span>Total</span><b>{totals['total']}</b></div>
+  </section>
+  <table><thead><tr><th>N.º</th><th>Nome</th><th>Categoria</th><th>Prato</th><th>Confirmou</th></tr></thead>
+  <tbody>{rows}</tbody></table>
+  <h2>Totais por categoria e prato</h2>
+  <section class="dishes">{per_dish_html}</section>
+  {pending_html}
+  <footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · SHOWREEL REFEITORIO</footer>
+</main>
+<script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script>
+</body></html>"""
+    return HTMLResponse(page)
+
+
+# --------------------------------------------------------------------------- demo (apenas fotografia automática)
+
+if config.DEMO_MODE:
+    @app.get("/_demo/entrar")
+    def demo_login(perfil: str = "user", ir: str = ""):
+        target = "/#" + ir if ir.startswith("/") and "//" not in ir else "/"
+        response = RedirectResponse(target, status_code=303)
+        if perfil == "login":
+            response.delete_cookie(security.COOKIE_NAME, path="/")
+        elif perfil == "admin":
+            _set_session(response, "admin")
+        elif perfil == "sysadmin":
+            _set_session(response, "sysadmin")
+        else:
+            with db.session() as conn:
+                row = conn.execute("SELECT id FROM users WHERE role = 'user' ORDER BY id LIMIT 1").fetchone()
+            _set_session(response, "user", row["id"] if row else None)
+        return response
+
+
+# --------------------------------------------------------------------------- Administração
+
+from .sysadmin import router as sysadmin_router  # noqa: E402
+
+app.include_router(sysadmin_router)
+
+
+# --------------------------------------------------------------------------- PWA / ficheiros estáticos
+
+@app.get("/", include_in_schema=False)
+def index():
+    return FileResponse(config.STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    return FileResponse(config.STATIC_DIR / "sw.js", media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+
+@app.get("/manifest.json", include_in_schema=False)
+def manifest():
+    return FileResponse(config.STATIC_DIR / "manifest.json", media_type="application/manifest+json")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(config.STATIC_DIR / "icons" / "favicon-48.png", media_type="image/png")
+
+
+@app.get("/healthz", include_in_schema=False)
+def health():
+    return {"ok": True, "time": timeutil.iso_now()}
+
+
+app.mount("/static", StaticFiles(directory=config.STATIC_DIR), name="static")

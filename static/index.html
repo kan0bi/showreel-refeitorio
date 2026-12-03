@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>SHOWREEL REFEITORIO</title>
+  <meta name="description" content="Reservas de almoço do refeitório SHOWREEL">
+  <meta name="theme-color" content="#111318">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/png" sizes="48x48" href="/static/icons/favicon-48.png">
+  <link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg">
+  <!-- iPhone / iPad -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Refeitório">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#/" aria-label="SHOWREEL REFEITORIO — início">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="none" stroke="currentColor" stroke-width="5"/><circle cx="32" cy="32" r="5" fill="currentColor"/><circle cx="32" cy="16" r="6" fill="currentColor"/><circle cx="32" cy="48" r="6" fill="currentColor"/><circle cx="16" cy="32" r="6" fill="currentColor"/><circle cx="48" cy="32" r="6" fill="currentColor"/></svg>
+        </span>
+        <span class="brand-text"><b>SHOWREEL</b><i>REFEITORIO</i></span>
+      </a>
+      <div class="topbar-user" id="topbar-user"></div>
+    </div>
+    <div class="filmstrip" aria-hidden="true"></div>
+  </header>
+
+  <div id="offline" class="offline hidden" role="status">Sem ligação ao servidor. A tentar novamente…</div>
+
+  <main id="app" class="container" aria-live="polite">
+    <div class="loading"><div class="spinner"></div><p>A carregar…</p></div>
+  </main>
+
+  <div id="toast" class="toast hidden" role="alert"></div>
+
+  <footer class="footer">SHOWREEL REFEITORIO · <span id="install-slot"></span></footer>
+
+  <script src="/static/js/app.js" defer></script>
+</body>
+</html>

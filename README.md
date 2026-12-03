@@ -1,0 +1,291 @@
+# SHOWREEL REFEITORIO
+
+Aplicação web progressiva (PWA) para reservas de almoço no refeitório:
+a cozinha publica a ementa (Carne, Peixe, Vegan), os colaboradores escolhem o prato até às **18h00 do dia anterior**,
+confirmam a presença no próprio dia e a cozinha acompanha os confirmados em tempo real, com PDF final, impressão A4 e envio por email.
+
+---
+
+## 0. Testar já no browser (neste computador, sem instalar nada no servidor)
+
+1. Na pasta da aplicação, faça **duplo clique em `Testar no browser.bat`**
+   (na primeira vez prepara o ambiente, 1–2 minutos; é preciso ter o Python 3.12 instalado).
+2. O browser abre sozinho em **http://localhost:8000**. Se não abrir, escreva esse endereço no Chrome/Edge.
+3. No ecrã de entrada há uma caixa **Modo de teste** com dois botões: *Entrar como colaborador* e *Entrar como cozinha*.
+   Contas fictícias: colaborador `ana@exemplo.pt` / `demo1234` · cozinha `cozinha` / `demo` (ou `rui@exemplo.pt` / `demo1234`)
+   · administração `administrador` / `demo` (pode também criar contas novas).
+4. Para ver os dois lados ao mesmo tempo, abra uma **janela anónima** (Ctrl+Shift+N) e entre lá com o outro perfil.
+5. Para terminar, feche a janela preta. Os dados de teste recomeçam do zero a cada arranque e **nenhum email é enviado**
+   (os PDFs dos pedidos ficam na pasta `data-demo/pdfs`).
+
+Dica: para testar no telemóvel na mesma rede Wi-Fi, use `python main.py` com o `.env` preenchido
+e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só funciona com HTTPS — ver 3.5).
+
+---
+
+## 1. Arquitetura
+
+| Camada | Tecnologia | Porquê |
+|---|---|---|
+| Backend / API | **Python 3.12 + FastAPI** (servidor Uvicorn) | rápido, simples de manter, validação automática |
+| Base de dados | **SQLite** (ficheiro `data/refeitorio.db`, modo WAL) | zero manutenção; persistente através do volume Docker `./data` |
+| PDF | **fpdf2** | biblioteca Python pura, sem dependências do sistema |
+| Email | **smtplib** (biblioteca padrão do Python) | SSL direto (465) ou STARTTLS (587), configurado no `.env` |
+| Frontend | HTML5 + CSS próprio + JavaScript simples (sem build) | mobile-first, botões grandes, funciona offline como PWA |
+| PWA | `manifest.json`, service worker (`sw.js`), ícones Android/iPhone | instalável no ecrã principal |
+| Implementação | Docker + docker-compose (+ Caddy opcional para HTTPS) | instala-se num LXC ou VM do Proxmox em minutos |
+
+**Fluxo**
+
+1. **Cozinha** entra com `ADMIN_USER`/`ADMIN_PASS` (do `.env`) → *Ementas* → escolhe a data (por omissão, amanhã) e publica os pratos das 3 categorias (todas obrigatórias; pode haver vários pratos por categoria).
+2. **Colaborador** cria conta (nome, email, palavra-passe) → vê a ementa de amanhã → toca no prato → *Confirmar escolha*.
+   O servidor gera logo um **PDF do pedido** (nome, data da refeição, categoria, prato, hora do registo), guarda uma cópia em `data/pdfs/pedidos/` e envia-o por email para `KITCHEN_EMAIL`.
+   Pode alterar ou cancelar até às 18h00 do dia anterior; depois disso o servidor recusa e a app mostra: *"O prazo para pedidos e alterações encerrou às 18h00 de …"*. (A regra é verificada **no servidor**, com o fuso horário de Lisboa.)
+3. **No dia do almoço** o colaborador abre a app e toca no botão verde **CONFIRMAR O MEU ALMOÇO**.
+4. **Cozinha** → *Confirmados hoje*: contadores Carne/Peixe/Vegan/Total e listas atualizadas a cada 5 segundos.
+   Botões: **Gerar PDF final**, **Imprimir (A4)** (abre o diálogo de impressão com layout A4) e **Enviar PDF por email**.
+
+### Três acessos
+
+| Acesso | Como entra | O que faz |
+|---|---|---|
+| **Colaborador** | cria conta no ecrã inicial (ou é criado pela Administração) | escolhe o prato, altera/cancela até às 18h00, confirma o almoço no dia |
+| **Cozinha** | «Acesso da cozinha» com `ADMIN_USER`/`ADMIN_PASS` do `.env` **ou** com uma conta de cozinha criada pela Administração (email + palavra-passe) | ementas, confirmados em tempo real, PDF final, impressão A4, email |
+| **Administração** | link «Administração» com credenciais **confirmadas por email** (ou, opcionalmente, `SYSADMIN_USER`/`SYSADMIN_PASS` do `.env`) | tudo o que a cozinha faz **e ainda**: |
+
+**Credenciais de Administração (confirmação por email)**
+1. No primeiro acesso, em «Administração» → **Criar credenciais**, indique nome, email e palavra-passe (mín. 8 caracteres).
+2. A app envia um email com um **link de confirmação** (válido 48 h). Até o abrir, a conta não consegue entrar
+   (o ecrã de entrada oferece «Reenviar email de confirmação»).
+3. Assim que existir uma conta confirmada, a opção «Criar credenciais» desaparece do ecrã de entrada; novas contas de
+   Administração são criadas em **Administração → Contas** (tipo «Administração») e cada pessoa confirma o seu email da mesma forma.
+   Se o email de uma conta de Administração for alterado, tem de ser confirmado de novo.
+4. Para isto funcionar, o envio de email (SMTP) tem de estar configurado no `.env`. Em `APP_URL` pode indicar o endereço público
+   usado nos links (ex.: `https://refeitorio.empresa.pt`). Para fechar a criação no ecrã de entrada: `ADMIN_SETUP_OPEN=false`.
+
+A **Administração** tem 4 separadores:
+- **Listas de refeições** — escolhe um período (atalhos: hoje, amanhã, esta semana, próxima semana, este mês, mês passado),
+  filtra por categoria, colaborador e presença; vê o resumo por dia, os totais por prato e o detalhe;
+  imprime em A4, descarrega PDF ou Excel (CSV) e envia por email.
+- **Contas** — cria, edita, desativa ou remove contas de **colaboradores** e de **cozinha**, e muda palavras-passe.
+- **Contas de email** — define a **conta de envio** (SMTP, com atalhos para Microsoft 365 e Gmail; tem prioridade sobre o `.env`)
+  e a **lista de emails que recebem**, escolhendo para cada um se recebe o PDF de cada pedido e/ou os relatórios e listas;
+  envia um email de teste.
+- **Impressora** — página de teste A4 (margens, régua de 10 cm, cores, cinzentos, letras, acentos), o mesmo teste em PDF,
+  teste de talão 80 mm (impressoras térmicas) e impressão do relatório real de hoje.
+
+Extras incluídos: reenvio do email de um pedido (separador *Reservas*, mostra o estado de cada envio), lista/remoção de colaboradores,
+email de teste nas *Definições*, comprovativo PDF para o colaborador, proteção contra tentativas repetidas de login,
+palavras-passe guardadas com PBKDF2-SHA256 e sessões em cookie `HttpOnly` assinado.
+
+---
+
+## 2. Árvore de diretórios
+
+```
+showreel-refeitorio/
+├── Dockerfile                 imagem da aplicação
+├── docker-compose.yml         serviço + volume persistente (+ Caddy HTTPS opcional)
+├── Caddyfile                  configuração HTTPS (opcional)
+├── .env.example               modelo de configuração (copiar para .env)
+├── requirements.txt           bibliotecas Python
+├── main.py                    ponto de entrada (servidor; --screenshot para fotografia de teste)
+├── server/
+│   ├── app.py                 API, regras de negócio, página de impressão A4
+│   ├── config.py              leitura do .env
+│   ├── db.py                  esquema SQLite e consultas
+│   ├── sysadmin.py            Administração: contas, contas de email, listas, testes de impressora
+│   ├── verify.py              confirmação por email das contas de Administração
+│   ├── settings.py            conta de envio e emails de destino (app ou .env)
+│   ├── security.py            palavras-passe, sessões, limite de tentativas
+│   ├── timeutil.py            datas em português e regra das 18h00
+│   ├── pdfs.py                PDF do pedido e PDF final de confirmados
+│   └── mailer.py              envio SMTP
+├── static/
+│   ├── index.html             página única da app
+│   ├── manifest.json          manifesto PWA
+│   ├── sw.js                  service worker
+│   ├── css/styles.css         estilos (mobile-first)
+│   ├── css/print.css          folha A4 para impressão
+│   ├── js/app.js              toda a interface (colaborador + cozinha)
+│   └── icons/                 ícones 192/512/maskable/apple-touch/favicon + SVG
+├── tools/make_icons.py        regenera os ícones PNG
+├── tests/smoke_test.py        teste de ponta a ponta (com SMTP falso)
+├── instalar-proxmox.sh        instalador num só comando (Proxmox: cria/atualiza o contentor; VM: instala)
+├── deploy/
+│   └── instalar.sh            (usado pelo anterior, dentro do contentor/VM) Docker ou serviço, .env, cópias diárias
+├── Criar pacote para Proxmox.bat   (Windows) cria dist/ com o pacote e o instalador (opção sem GitHub)
+├── Testar no browser.bat           (Windows) modo de teste local
+└── data/                      criado no arranque: refeitorio.db, secret.key, pdfs/  ← FAZER CÓPIA DE SEGURANÇA
+```
+
+### API (resumo)
+
+| Método | Caminho | Quem |
+|---|---|---|
+| POST | `/api/auth/register`, `/api/auth/login`, `/api/auth/admin-login`, `/api/auth/logout` | todos |
+| GET | `/api/me/overview` | colaborador |
+| PUT / DELETE | `/api/orders/{AAAA-MM-DD}` (escolher/alterar · cancelar) | colaborador |
+| POST | `/api/checkin` | colaborador |
+| GET | `/api/me/orders/{data}/pdf` | colaborador |
+| GET / PUT / DELETE | `/api/admin/menus/{data}` · GET `/api/admin/menus` | cozinha |
+| GET | `/api/admin/day/{data}` (tempo real) | cozinha |
+| GET | `/api/admin/report/{data}/pdf` · POST `/api/admin/report/{data}/email` | cozinha |
+| GET | `/cozinha/imprimir?data=AAAA-MM-DD` (página A4 com diálogo de impressão) | cozinha |
+| POST | `/api/admin/orders/{id}/resend`, `/api/admin/test-email` | cozinha |
+| GET / DELETE | `/api/admin/users[/{id}]` | cozinha |
+| POST | `/api/auth/sysadmin-login` · `/api/auth/sysadmin-register` · `/api/auth/resend-confirmation` · GET `/api/auth/sysadmin-setup` | Administração |
+| GET | `/confirmar-email?token=…` (link do email de confirmação) | todos |
+| GET / POST / PUT / DELETE | `/api/sys/users[/{id}]` | Administração |
+| GET · PUT · POST/PUT/DELETE · POST | `/api/sys/email` · `/api/sys/email/smtp` · `/api/sys/email/recipients[/{id}]` · `/api/sys/email/test` | Administração |
+| GET · POST | `/api/sys/meals` (+ `/pdf`, `/csv`) · `/api/sys/meals/email` — filtros `de`, `ate`, `categoria`, `utilizador`, `estado` | Administração |
+| GET | `/admin/imprimir-lista`, `/admin/teste-impressora?tipo=a4\|talao`, `/api/sys/printer-test.pdf` | Administração |
+
+---
+
+## 3. Guia rápido de instalação no Proxmox
+
+### 3.0 Instalação automática num só comando (recomendado)
+
+No Proxmox: *nó* → **Shell**, cole e carregue Enter:
+```bash
+bash -c "$(wget -qLO - https://github.com/kan0bi/showreel-refeitorio/raw/main/instalar-proxmox.sh)"
+```
+(a aplicação é descarregada do repositório público [kan0bi/showreel-refeitorio](https://github.com/kan0bi/showreel-refeitorio)).
+
+O script `instalar-proxmox.sh` faz tudo sozinho:
+1. **Instalação rápida** (predefinições, só carregar Enter) ou **avançada** (escolher tudo);
+2. descarrega a aplicação e confirma que está completa **antes** de criar o que quer que seja;
+3. cria o contentor **Debian 12** e instala a aplicação lá dentro;
+4. se já existir um contentor com o refeitório, oferece **«Atualizar»** (faz cópia de segurança e mantém dados e `.env`).
+
+Corrido dentro de uma **VM Debian/Ubuntu** (em vez do Proxmox), o mesmo comando instala ou atualiza a aplicação nessa máquina.
+
+#### Repositório no GitHub
+O código está em **https://github.com/kan0bi/showreel-refeitorio** (ramo `main`), e o instalador descarrega-o de lá.
+Para publicar uma versão nova: envie as alterações para o ramo `main` (commit + push) e volte a correr o mesmo comando no
+Proxmox → «Atualizar». As pastas `.venv`, `data`, `data-demo`, `dist` e `shots` e o ficheiro `.env` nunca são enviados (ver `.gitignore`).
+Para usar outro repositório sem editar o script: `GITHUB_REPO=utilizador/repositorio bash instalar-proxmox.sh`.
+
+> ⚠️ O repositório público fica visível para qualquer pessoa. Não contém palavras-passe (essas ficam só no `.env` do servidor),
+> mas se preferir privacidade use a opção sem GitHub.
+
+#### Sem GitHub (ficheiros copiados à mão)
+1. No Windows, faça duplo clique em **`Criar pacote para Proxmox.bat`** → cria em `dist/` os ficheiros
+   `showreel-refeitorio.tar.gz` e `instalar-proxmox.sh`.
+2. Copie os dois para `/root/` do Proxmox (WinSCP, ou `scp dist\* root@IP-DO-PROXMOX:/root/`).
+3. No Shell do Proxmox: `cd /root && bash instalar-proxmox.sh` (usa automaticamente o pacote que está ao lado).
+
+Também pode indicar qualquer origem com `SOURCE=`: um link `.tar.gz` do vosso servidor web, `utilizador/repositório` ou um ficheiro local,
+por exemplo `SOURCE=https://intranet.empresa.pt/showreel-refeitorio.tar.gz bash instalar-proxmox.sh`.
+
+#### Perguntas da instalação avançada
+
+| Pergunta | Predefinição |
+|---|---|
+| Número do contentor (CT ID) | o próximo livre |
+| Nome, vCPU, RAM, disco | `refeitorio`, 2, 1024 MB, 8 GB |
+| Armazenamento | o primeiro disponível (ex.: `local-lvm`) |
+| Rede | `vmbr0`, `dhcp` ou IP fixo `192.168.1.50/24` + gateway, VLAN opcional |
+| Palavra-passe do root do contentor | gerada automaticamente |
+| Modo | 1) Docker (recomendado) · 2) Sem Docker (serviço do sistema) |
+
+Depois cria um contentor **Debian 12** (sem privilégios, com *nesting* e *keyctl* para o Docker, arranque automático,
+fuso horário de Lisboa), copia a aplicação e corre lá dentro o **instalador**, que pergunta:
+porta (8080), utilizador/palavra-passe da cozinha, endereço público (`APP_URL`), servidor de email (SMTP) e email da cozinha.
+No fim mostra o endereço a abrir no browser, por exemplo `http://192.168.1.50:8080`.
+
+O instalador também:
+- gera a chave secreta das sessões e grava tudo em `/opt/showreel-refeitorio/.env` (só o root pode ler);
+- verifica que a aplicação responde antes de terminar;
+- agenda **cópias de segurança diárias** às 02h30 em `/var/backups/refeitorio` (guarda 30 dias;
+  manual: `refeitorio-backup`).
+
+**Atualizar para uma versão nova:** volte a correr o mesmo comando no Proxmox e escolha **«Atualizar»**
+(ou, dentro do contentor, `bash /opt/showreel-refeitorio/instalar-proxmox.sh`). Faz uma cópia de segurança,
+copia os ficheiros novos e reinicia a aplicação; os dados e o `.env` são mantidos.
+
+**Mudar a configuração depois:** dentro do contentor (`pct enter <CT ID>`):
+`bash /opt/showreel-refeitorio/deploy/instalar.sh --reconfigurar`. Para correr sem Docker: `MODE=nativo` antes do comando.
+
+> Se o Docker não arrancar dentro do contentor (acontece em alguns armazenamentos ZFS antigos), volte a correr o instalador
+> com `MODE=nativo` — a aplicação passa a correr como serviço `refeitorio` (`systemctl status refeitorio`).
+
+As secções 3.1 a 3.4 abaixo descrevem a instalação **manual**, passo a passo, para quem preferir não usar o script.
+
+### 3.1 Criar o contentor (LXC) — manual
+1. Proxmox → **Create CT**: modelo **Debian 12**, 1 vCPU, 1 GB RAM, 8 GB disco, rede com IP fixo (ex.: `192.168.1.50/24`).
+2. Separador **Options → Features**: ativar **nesting** e **keyctl** (necessário para Docker dentro de LXC).
+   *(Alternativa: uma VM Debian 12 — os passos seguintes são iguais.)*
+3. Arranque o CT e abra a **Console**.
+
+### 3.2 Instalar o Docker
+```bash
+apt update && apt install -y curl ca-certificates
+curl -fsSL https://get.docker.com | sh
+docker compose version     # deve mostrar a versão
+```
+
+### 3.3 Copiar a aplicação
+Copie esta pasta para o servidor, por exemplo para `/opt/showreel-refeitorio`
+(com WinSCP, `scp -r` ou `git clone`).
+```bash
+cd /opt/showreel-refeitorio
+cp .env.example .env
+nano .env        # preencha ADMIN_PASS, SMTP_*, KITCHEN_EMAIL (e APP_URL se tiver domínio) (Ctrl+O para gravar, Ctrl+X para sair)
+```
+
+### 3.4 Arrancar
+```bash
+docker compose up -d --build
+docker compose logs -f          # ver o arranque (Ctrl+C para sair dos registos)
+```
+Abra no browser: **http://IP-DO-SERVIDOR:8080** (ex.: `http://192.168.1.50:8080`).
+- Colaboradores: *Criar conta*.
+- Cozinha: link **Acesso da cozinha** (utilizador/palavra-passe do `.env`).
+- Teste o email em **Cozinha → Definições → Enviar email de teste**.
+
+### 3.5 HTTPS (necessário para instalar no telemóvel)
+Os telemóveis só instalam uma PWA servida por **HTTPS**. Escolha uma opção:
+
+- **A) Domínio próprio** (ex.: `refeitorio.empresa.pt` a apontar para o IP público, portas 80/443 reencaminhadas):
+  defina `APP_DOMAIN` e `COOKIE_SECURE=true` no `.env` e arranque com
+  `docker compose --profile https up -d --build` — o Caddy obtém o certificado sozinho.
+- **B) Só rede interna**: descomente `tls internal` no `Caddyfile`, arranque com o perfil `https`
+  e instale nos telemóveis o certificado raiz do Caddy
+  (`docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./root.crt`).
+- **C) Proxy já existente** (Nginx Proxy Manager, Traefik, Cloudflare Tunnel): aponte-o para `http://IP-DO-SERVIDOR:8080`
+  e ponha `COOKIE_SECURE=true`.
+
+### 3.6 Instalar a app no telemóvel
+- **Android (Chrome)**: abrir o endereço → menu ⋮ → **Instalar aplicação** (ou botão *Instalar app* no rodapé).
+- **iPhone (Safari)**: abrir o endereço → **Partilhar** → **Adicionar ao ecrã principal**.
+
+### 3.7 Manutenção
+| Tarefa | Comando |
+|---|---|
+| Ver estado | `docker compose ps` |
+| Reiniciar após alterar o `.env` | `docker compose up -d` |
+| Atualizar a aplicação (novos ficheiros) | `docker compose up -d --build` |
+| Cópia de segurança | `tar czf backup-$(date +%F).tgz data .env` (ou backup do CT no Proxmox) |
+| Restaurar | parar (`docker compose down`), repor a pasta `data`, `docker compose up -d` |
+
+Os dados ficam todos em `./data` — reiniciar ou reconstruir o contentor **não** apaga nada.
+
+### 3.8 Problemas comuns
+- **Emails não chegam**: *Cozinha → Reservas* mostra o estado e o erro de cada envio; veja também `docker compose logs`.
+  Microsoft 365/Gmail exigem SMTP autenticado ativo na conta / palavra-passe de aplicação.
+  Sem SMTP configurado, os PDFs continuam a ser guardados em `data/pdfs/`.
+- **Hora errada no prazo**: confirme `APP_TIMEZONE=Europe/Lisbon`.
+- **Não aparece "Instalar"**: a app tem de estar em HTTPS (ver 3.5).
+
+---
+
+## 4. Desenvolvimento local (sem Docker)
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements.txt   # Windows: .venv\Scripts\pip
+cp .env.example .env
+python main.py                    # http://localhost:8000
+python tests/smoke_test.py        # teste completo do fluxo
+python main.py --screenshot ecra.png [--perfil admin] [--size 520x900]
+```

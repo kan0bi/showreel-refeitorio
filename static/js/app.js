@@ -1,0 +1,1293 @@
+/* SHOWREEL REFEITORIO — aplicação (JavaScript simples, sem dependências) */
+(() => {
+  "use strict";
+
+  const CATS = ["carne", "peixe", "vegan"];
+  const CAT_LABEL = { carne: "Carne", peixe: "Peixe", vegan: "Vegan" };
+  const CAT_ICON = { carne: "🥩", peixe: "🐟", vegan: "🥦" };
+  const WEEKDAYS = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"];
+  const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+
+  const $app = document.getElementById("app");
+  const $user = document.getElementById("topbar-user");
+  const $toast = document.getElementById("toast");
+  const $offline = document.getElementById("offline");
+
+  const state = {
+    session: null,
+    overview: null,
+    selection: {},      // meal_date -> dish_id escolhido (colaborador)
+    timers: [],
+    busy: false,
+    editor: null,       // estado do editor de ementa (cozinha)
+  };
+
+  // ------------------------------------------------------------------ utilitários
+  const h = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function parseISODate(iso) {
+    const [y, m, d] = iso.split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }
+  function longDate(iso) {
+    const d = parseISODate(iso);
+    return `${WEEKDAYS[d.getDay()]}, ${d.getDate()} de ${MONTHS[d.getMonth()]}`;
+  }
+  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+  function shortDate(iso) {
+    const [y, m, d] = iso.split("-");
+    return `${d}/${m}/${y}`;
+  }
+  function timeOf(isoDateTime) {
+    if (!isoDateTime) return "";
+    return isoDateTime.slice(11, 16);
+  }
+  function dateTimeOf(isoDateTime) {
+    if (!isoDateTime) return "";
+    return `${shortDate(isoDateTime.slice(0, 10))} ${isoDateTime.slice(11, 16)}`;
+  }
+  function addDays(iso, n) {
+    const d = parseISODate(iso);
+    d.setDate(d.getDate() + n);
+    const p = (x) => String(x).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+  function todayISO() {
+    // Data de hoje em Lisboa, corrigida pelo relógio do servidor
+    const offset = state.session && state.session.clockOffset ? state.session.clockOffset : 0;
+    try {
+      return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Lisbon", year: "numeric", month: "2-digit", day: "2-digit" })
+        .format(new Date(Date.now() + offset));
+    } catch (e) {
+      const d = new Date(Date.now() + offset);
+      const p = (x) => String(x).padStart(2, "0");
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    }
+  }
+  function clearTimers() {
+    state.timers.forEach((t) => { clearInterval(t); clearTimeout(t); });
+    state.timers = [];
+  }
+
+  let toastTimer = null;
+  function toast(msg, kind = "") {
+    $toast.textContent = msg;
+    $toast.className = `toast ${kind}`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => $toast.classList.add("hidden"), kind === "err" ? 7000 : 4500);
+  }
+
+  async function api(method, path, body) {
+    let res;
+    try {
+      res = await fetch(path, {
+        method,
+        credentials: "same-origin",
+        headers: body ? { "Content-Type": "application/json" } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      $offline.classList.add("hidden");
+    } catch (e) {
+      $offline.classList.remove("hidden");
+      throw new Error("Sem ligação ao servidor. Verifique a rede e tente novamente.");
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (res.status === 401 && !path.startsWith("/api/auth/")) {
+      state.session = { ...(state.session || {}), role: null, user: null };
+      renderTopbar();
+      go(path.startsWith("/api/admin") ? "#/cozinha" : "#/entrar");
+      throw new Error((data && data.detail) || "Sessão expirada. Inicie sessão novamente.");
+    }
+    if (!res.ok) {
+      const err = new Error((data && data.detail) || `Erro ${res.status}`);
+      err.data = data || {};
+      throw err;
+    }
+    return data;
+  }
+
+  function go(hash) {
+    if (location.hash === hash) route();
+    else location.hash = hash;
+  }
+
+  function parseHash() {
+    const raw = location.hash.replace(/^#/, "") || "/";
+    const [path, query] = raw.split("?");
+    return { path, params: new URLSearchParams(query || "") };
+  }
+
+  function loading() {
+    $app.innerHTML = `<div class="loading"><div class="spinner"></div><p>A carregar…</p></div>`;
+  }
+
+  function setBusy(btn, busy, label) {
+    if (!btn) return;
+    if (busy) {
+      btn.dataset.label = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = label || "A processar…";
+    } else {
+      btn.disabled = false;
+      if (btn.dataset.label) btn.innerHTML = btn.dataset.label;
+    }
+  }
+
+  // ------------------------------------------------------------------ topo
+  function renderTopbar() {
+    const s = state.session;
+    if (!s || !s.role) { $user.innerHTML = ""; return; }
+    const name = s.role === "sysadmin" ? "🛡️ Administração"
+      : s.role === "admin" ? `👩‍🍳 ${h(s.user.name)}` : `Olá, ${h(s.user.name.split(" ")[0])}`;
+    $user.innerHTML = `<span class="who">${name}</span><button class="btn-ghost" id="logout">Sair</button>`;
+    document.getElementById("logout").onclick = async () => {
+      try { await api("POST", "/api/auth/logout"); } catch (e) { /* ignora */ }
+      state.session = { ...s, role: null, user: null };
+      renderTopbar();
+      go(s.role === "sysadmin" ? "#/admin" : s.role === "admin" ? "#/cozinha" : "#/entrar");
+    };
+  }
+
+  async function loadSession() {
+    state.session = await api("GET", "/api/session");
+    state.session.clockOffset = Date.parse(state.session.server_time) - Date.now();
+    renderTopbar();
+  }
+
+  // ------------------------------------------------------------------ router
+  async function route() {
+    clearTimers();
+    const { path, params } = parseHash();
+    if (!state.session) {
+      try { await loadSession(); } catch (e) { renderFatal(e.message); return; }
+    }
+    const role = state.session.role;
+
+    if (path === "/entrar" || path === "/registo") {
+      if (role === "user") return go("#/");
+      return renderAuth(path === "/registo" ? "register" : "login");
+    }
+    const kitchenOk = role === "admin" || role === "sysadmin";
+    if (path === "/cozinha" && !kitchenOk) return renderAdminLogin();
+    if (path.startsWith("/cozinha")) {
+      if (!kitchenOk) return go("#/cozinha");
+      const tab = path.split("/")[2] || "confirmados";
+      return renderKitchen(tab, params);
+    }
+    if (path === "/admin" && role !== "sysadmin") return renderSysLogin();
+    if (path.startsWith("/admin")) {
+      if (role !== "sysadmin") return go("#/admin");
+      return renderSys(path.split("/")[2] || "listas", params);
+    }
+    // início
+    if (role === "sysadmin") return go("#/admin/listas");
+    if (role === "admin") return go("#/cozinha/confirmados");
+    if (role === "user") return renderUserHome();
+    return renderAuth("login");
+  }
+
+  function renderFatal(msg) {
+    $app.innerHTML = `<div class="card center"><div class="empty"><div class="big">📡</div><p>${h(msg)}</p>
+      <button class="btn btn-accent" id="retry">Tentar novamente</button></div></div>`;
+    document.getElementById("retry").onclick = () => { state.session = null; route(); };
+  }
+
+  // ------------------------------------------------------------------ autenticação
+  function demoBox() {
+    if (!state.session || !state.session.demo) return "";
+    return `
+      <div class="card" style="margin-top:18px;border:2px dashed var(--accent)">
+        <div class="eyebrow">🧪 Modo de teste</div>
+        <p class="small" style="margin-bottom:12px">Dados fictícios, sem envio de emails. Entre com um toque:</p>
+        <div class="actions" style="margin-top:0">
+          <a class="btn btn-accent" href="/_demo/entrar?perfil=user">Entrar como colaborador</a>
+          <a class="btn" href="/_demo/entrar?perfil=admin">Entrar como cozinha</a>
+        </div>
+        <a class="btn btn-outline btn-block" style="margin-top:10px" href="/_demo/entrar?perfil=sysadmin">🛡️ Entrar como administrador</a>
+        <p class="small muted" style="margin:12px 0 0">Ou à mão — colaborador: <b>ana@exemplo.pt</b> / <b>demo1234</b> · cozinha: <b>cozinha</b> / <b>demo</b>
+        · administrador: <b>administrador</b> / <b>demo</b>. Também pode criar uma conta nova.</p>
+      </div>`;
+  }
+
+  function renderAuth(mode) {
+    const iosHint = isIOS() && !isStandalone()
+      ? `<p class="small muted center" style="margin-top:14px">📱 No iPhone: toque em <b>Partilhar</b> e depois em <b>Adicionar ao ecrã principal</b> para instalar a app.</p>` : "";
+    $app.innerHTML = `
+      <div class="auth-wrap">
+        <div class="auth-hero">
+          <div class="plate" aria-hidden="true">🍽️</div>
+          <h1>Reserve o seu almoço</h1>
+          <p class="muted">Escolha o prato de amanhã até às ${state.session.deadline_hour}h00 e confirme a presença no próprio dia.</p>
+        </div>
+        <div class="card">
+          <div class="tabs" role="tablist">
+            <button type="button" class="${mode === "login" ? "active" : ""}" data-mode="login">Entrar</button>
+            <button type="button" class="${mode === "register" ? "active" : ""}" data-mode="register">Criar conta</button>
+          </div>
+          <form id="auth-form" novalidate>
+            ${mode === "register" ? `
+            <label class="field"><span>Nome</span><input class="input" name="name" autocomplete="name" required placeholder="Nome e apelido"></label>` : ""}
+            <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" inputmode="email" required placeholder="nome@empresa.pt"></label>
+            <label class="field"><span>Palavra-passe</span><input class="input" name="password" type="password" autocomplete="${mode === "register" ? "new-password" : "current-password"}" required minlength="6" placeholder="${mode === "register" ? "Mínimo 6 caracteres" : "A sua palavra-passe"}"></label>
+            <button class="btn btn-accent btn-block" type="submit">${mode === "register" ? "Criar conta e entrar" : "Entrar"}</button>
+          </form>
+        </div>
+        <a class="kitchen-link" href="#/cozinha">👩‍🍳 Acesso da cozinha</a>
+        <a class="kitchen-link" style="margin-top:8px;font-size:.9rem" href="#/admin">🛡️ Administração</a>
+        ${demoBox()}
+        ${iosHint}
+      </div>`;
+    $app.querySelectorAll(".tabs button").forEach((b) => {
+      b.onclick = () => go(b.dataset.mode === "register" ? "#/registo" : "#/entrar");
+    });
+    const form = document.getElementById("auth-form");
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = Object.fromEntries(new FormData(form).entries());
+      if (!fd.email || !fd.password || (mode === "register" && !fd.name)) { toast("Preencha todos os campos.", "err"); return; }
+      const btn = form.querySelector("button[type=submit]");
+      setBusy(btn, true);
+      try {
+        await api("POST", mode === "register" ? "/api/auth/register" : "/api/auth/login", fd);
+        await loadSession();
+        toast(mode === "register" ? "Conta criada. Bem-vindo(a)!" : "Sessão iniciada.", "ok");
+        go("#/");
+      } catch (e) {
+        toast(e.message, "err");
+        setBusy(btn, false);
+      }
+    };
+  }
+
+  function renderAdminLogin() {
+    $app.innerHTML = `
+      <div class="auth-wrap">
+        <div class="auth-hero">
+          <div class="plate" aria-hidden="true">👩‍🍳</div>
+          <h1>Painel da cozinha</h1>
+          <p class="muted">Acesso exclusivo com as credenciais da cozinha.</p>
+        </div>
+        <div class="card">
+          <form id="admin-form">
+            <label class="field"><span>Utilizador ou email</span><input class="input" name="username" autocomplete="username" required></label>
+            <label class="field"><span>Palavra-passe</span><input class="input" name="password" type="password" autocomplete="current-password" required></label>
+            <button class="btn btn-block" type="submit">Entrar na cozinha</button>
+          </form>
+        </div>
+        <a class="kitchen-link" href="#/entrar">← Voltar ao acesso dos colaboradores</a>
+        ${demoBox()}
+      </div>`;
+    const form = document.getElementById("admin-form");
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btn = form.querySelector("button");
+      setBusy(btn, true);
+      try {
+        await api("POST", "/api/auth/admin-login", Object.fromEntries(new FormData(form).entries()));
+        await loadSession();
+        go("#/cozinha/confirmados");
+      } catch (e) {
+        toast(e.message, "err");
+        setBusy(btn, false);
+      }
+    };
+  }
+
+  // ------------------------------------------------------------------ colaborador
+  async function renderUserHome(silent) {
+    clearTimers();
+    if (!silent) loading();
+    let ov;
+    try { ov = await api("GET", "/api/me/overview"); } catch (e) { if (!silent) renderFatal(e.message); return; }
+    if (parseHash().path !== "/" || !state.session || state.session.role !== "user") return;
+    state.overview = ov;
+    ov.upcoming.forEach((u) => {
+      if (!(u.meal_date in state.selection)) state.selection[u.meal_date] = u.my_order ? u.my_order.dish_id : null;
+    });
+    drawUserHome();
+
+    // Atualiza automaticamente quando chega a hora limite (18h00) de alguma ementa aberta.
+    const offset = Date.parse(ov.server_time) - Date.now();
+    ov.upcoming.filter((u) => u.open).forEach((u) => {
+      const ms = Date.parse(u.deadline) - (Date.now() + offset) + 1000;
+      if (ms > 0 && ms < 24 * 3600 * 1000) state.timers.push(setTimeout(() => renderUserHome(true), ms));
+    });
+    // Atualização periódica leve (ex.: nova ementa publicada)
+    state.timers.push(setInterval(() => { if (!state.busy && document.visibilityState === "visible") renderUserHome(true); }, 60000));
+  }
+
+  function drawUserHome() {
+    const ov = state.overview;
+    const firstName = h(ov.user.name.split(" ")[0]);
+    const t = ov.today_order;
+
+    let todayInner;
+    if (t && t.confirmed_at) {
+      todayInner = `
+        <div class="my-dish"><span class="cat-label c-${t.category}">${CAT_LABEL[t.category]}</span><div class="name">${h(t.dish_name)}</div></div>
+        <div class="confirmed-big">✅ Almoço confirmado<small>Presença registada às ${timeOf(t.confirmed_at)}. Bom apetite!</small></div>`;
+    } else if (t) {
+      todayInner = `
+        <div class="my-dish"><span class="cat-label c-${t.category}">${CAT_LABEL[t.category]}</span><div class="name">${h(t.dish_name)}</div></div>
+        <button class="btn btn-hero btn-block" id="checkin"><span class="ico">🍽️</span> CONFIRMAR O MEU ALMOÇO</button>
+        <p class="small muted center" style="margin:10px 0 0">Carregue quando estiver no refeitório para confirmar a sua presença.</p>`;
+    } else {
+      todayInner = `<p class="muted" style="margin-top:10px">Não tem reserva de almoço para hoje.</p>
+        <p class="small muted">As reservas são feitas até às ${state.session.deadline_hour}h00 do dia anterior.</p>`;
+    }
+
+    const cards = ov.upcoming.map(menuCard).join("");
+    const noTomorrow = ov.tomorrow_published ? "" : `
+      <div class="card"><div class="notice notice-info"><span class="ico">🕒</span>
+        <div>A ementa de amanhã (${h(ov.tomorrow_long)}) ainda não foi publicada pela cozinha. Volte mais tarde.</div></div></div>`;
+
+    $app.innerHTML = `
+      <div class="user-layout">
+        <aside class="side">
+          <section class="card today-card">
+            <div class="eyebrow">Hoje · Olá, ${firstName}</div>
+            <h2>${h(cap(ov.today_long))}</h2>
+            ${todayInner}
+          </section>
+        </aside>
+        <section>
+          <h1 style="margin:6px 2px 14px">Ementas e reservas</h1>
+          ${noTomorrow}
+          ${cards || (ov.tomorrow_published ? "" : "")}
+          ${!ov.upcoming.length ? `<div class="card empty"><div class="big">📋</div><p>Ainda não há ementas publicadas para os próximos dias.</p></div>` : ""}
+        </section>
+      </div>`;
+
+    const checkinBtn = document.getElementById("checkin");
+    if (checkinBtn) checkinBtn.onclick = async () => {
+      setBusy(checkinBtn, true, "A confirmar…");
+      try {
+        const r = await api("POST", "/api/checkin");
+        toast(r.message, "ok");
+        renderUserHome(true);
+      } catch (e) { toast(e.message, "err"); setBusy(checkinBtn, false); }
+    };
+
+    $app.querySelectorAll(".dish[data-date]").forEach((btn) => {
+      btn.onclick = () => {
+        state.selection[btn.dataset.date] = Number(btn.dataset.id);
+        drawUserHome();
+      };
+    });
+    $app.querySelectorAll("[data-action=save]").forEach((btn) => { btn.onclick = () => saveOrder(btn.dataset.date, btn); });
+    $app.querySelectorAll("[data-action=cancel]").forEach((btn) => { btn.onclick = () => cancelOrder(btn.dataset.date, btn); });
+  }
+
+  function menuCard(u) {
+    const menu = u.menu;
+    const mine = u.my_order;
+    const sel = state.selection[u.meal_date];
+    const dishById = {};
+    CATS.forEach((c) => menu.dishes[c].forEach((d) => { dishById[d.id] = { ...d, category: c }; }));
+
+    const badge = u.open
+      ? `<span class="badge badge-open">● Aberto até ${h(u.deadline_label)}</span>`
+      : `<span class="badge badge-closed">🔒 Prazo encerrado</span>`;
+
+    const cats = CATS.map((c) => `
+      <div class="category">
+        <span class="cat-label c-${c}">${CAT_ICON[c]} ${CAT_LABEL[c]}</span>
+        <div class="dish-list">
+          ${menu.dishes[c].map((d) => `
+            <button type="button" class="dish ${c} ${sel === d.id ? "selected" : ""}" data-date="${u.meal_date}" data-id="${d.id}"
+              ${u.open ? "" : "disabled"} aria-pressed="${sel === d.id}">
+              <span class="radio" aria-hidden="true"></span><span class="name">${h(d.name)}</span>
+            </button>`).join("")}
+        </div>
+      </div>`).join("");
+
+    let status = "";
+    if (mine) {
+      status = `<div class="notice notice-ok" style="margin-top:14px"><span class="ico">✅</span><div>
+        A sua reserva: <b>${CAT_LABEL[mine.category]} — ${h(mine.dish_name)}</b><br>
+        <span class="small">Registada em ${dateTimeOf(mine.updated_at)} · <a href="/api/me/orders/${u.meal_date}/pdf" target="_blank" rel="noopener">ver comprovativo PDF</a></span>
+      </div></div>`;
+    }
+    if (!u.open) {
+      status += `<div class="notice notice-danger" style="margin-top:12px"><span class="ico">⛔</span><div>${h(u.closed_message)}</div></div>`;
+    }
+
+    let actions = "";
+    if (u.open) {
+      const changed = sel && (!mine || mine.dish_id !== sel);
+      const label = mine ? "Guardar alteração" : "Confirmar escolha";
+      const chosen = sel && dishById[sel] ? `${CAT_LABEL[dishById[sel].category]}: ${dishById[sel].name}` : "";
+      actions = `
+        <div class="actions ${mine ? "" : "single"}">
+          <button class="btn btn-accent" data-action="save" data-date="${u.meal_date}" ${changed ? "" : "disabled"}>
+            ${changed ? `✔ ${label}` : (mine ? "Escolha outro prato para alterar" : "Escolha um prato acima")}
+          </button>
+          ${mine ? `<button class="btn btn-danger" data-action="cancel" data-date="${u.meal_date}">Cancelar reserva</button>` : ""}
+        </div>
+        ${changed ? `<p class="small muted" style="margin:8px 2px 0">Selecionado: ${h(chosen)}</p>` : ""}`;
+    }
+
+    return `
+      <article class="card">
+        <div class="menu-head">
+          <div><div class="eyebrow">Almoço de</div><h2>${h(cap(u.long_date))}</h2></div>
+          ${badge}
+        </div>
+        ${menu.notes ? `<p class="small muted" style="margin:8px 0 0">📝 ${h(menu.notes)}</p>` : ""}
+        <div class="menu-cats">${cats}</div>
+        ${status}
+        ${actions}
+      </article>`;
+  }
+
+  async function saveOrder(date, btn) {
+    const dishId = state.selection[date];
+    if (!dishId) return;
+    state.busy = true;
+    setBusy(btn, true, "A registar pedido…");
+    try {
+      const r = await api("PUT", `/api/orders/${date}`, { dish_id: dishId });
+      toast(r.message, "ok");
+      await renderUserHome(true);
+    } catch (e) {
+      toast(e.message, "err");
+      await renderUserHome(true);
+    } finally { state.busy = false; }
+  }
+
+  async function cancelOrder(date, btn) {
+    if (!confirm(`Cancelar a reserva de ${longDate(date)}?`)) return;
+    state.busy = true;
+    setBusy(btn, true, "A cancelar…");
+    try {
+      const r = await api("DELETE", `/api/orders/${date}`);
+      state.selection[date] = null;
+      toast(r.message, "ok");
+    } catch (e) { toast(e.message, "err"); }
+    state.busy = false;
+    renderUserHome(true);
+  }
+
+  // ------------------------------------------------------------------ cozinha
+  function kitchenNav(tab) {
+    const items = [
+      ["confirmados", "✅ Confirmados hoje"],
+      ["ementas", "📋 Ementas"],
+      ["reservas", "🗓️ Reservas"],
+      ["colaboradores", "👥 Colaboradores"],
+      ["definicoes", "⚙️ Definições"],
+    ];
+    const back = state.session.role === "sysadmin" ? `<a href="#/admin/listas">🛡️ Voltar à Administração</a>` : "";
+    return `<nav class="nav-tabs">${back}${items.map(([k, l]) => `<a href="#/cozinha/${k}" class="${tab === k ? "active" : ""}">${l}</a>`).join("")}</nav>`;
+  }
+
+  function renderKitchen(tab, params) {
+    const views = { confirmados: kitchenConfirmed, ementas: kitchenMenus, reservas: kitchenOrders, colaboradores: kitchenUsers, definicoes: kitchenSettings };
+    (views[tab] || kitchenConfirmed)(params);
+  }
+
+  function statsHtml(confirmed, reserved, showOf) {
+    return `<div class="stats">
+      ${CATS.map((c) => `<div class="stat ${c}"><span>${CAT_LABEL[c]}</span><b>${confirmed[c]}</b>${showOf ? `<small>de ${reserved[c]} reservas</small>` : ""}</div>`).join("")}
+      <div class="stat total"><span>Total</span><b>${confirmed.total}</b>${showOf ? `<small>de ${reserved.total} reservas</small>` : ""}</div>
+    </div>`;
+  }
+
+  // --- Confirmados (tempo real)
+  async function kitchenConfirmed(params) {
+    const date = params.get("data") || todayISO();
+    $app.innerHTML = `${kitchenNav("confirmados")}
+      <section class="card">
+        <div class="row">
+          <div><div class="eyebrow">Almoços confirmados</div><h1 id="k-title">${h(cap(longDate(date)))}</h1></div>
+          <div class="spacer"></div>
+          <input type="date" class="input" style="max-width:200px" id="k-date" value="${date}" aria-label="Escolher dia">
+        </div>
+        <p class="live" id="k-live">Em tempo real</p>
+        <div id="k-stats"></div>
+        <div class="actions" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+          <a class="btn" href="/api/admin/report/${date}/pdf" target="_blank" rel="noopener">📄 Gerar PDF final</a>
+          <button class="btn btn-accent" id="k-print">🖨️ Imprimir (A4)</button>
+          <button class="btn btn-outline" id="k-email">✉️ Enviar PDF por email</button>
+        </div>
+      </section>
+      <div class="kitchen-layout" style="margin-top:16px">
+        <section class="card"><h2>Confirmaram presença</h2><ul class="list" id="k-confirmed"></ul></section>
+        <section class="card"><h2>Reservas por confirmar</h2><ul class="list" id="k-pending"></ul></section>
+      </div>`;
+
+    document.getElementById("k-date").onchange = (e) => { if (e.target.value) go(`#/cozinha/confirmados?data=${e.target.value}`); };
+    document.getElementById("k-print").onclick = () => {
+      const w = window.open(`/cozinha/imprimir?data=${date}`, "_blank");
+      if (!w) location.href = `/cozinha/imprimir?data=${date}`;
+    };
+    const emailBtn = document.getElementById("k-email");
+    emailBtn.onclick = async () => {
+      setBusy(emailBtn, true, "A enviar…");
+      try { const r = await api("POST", `/api/admin/report/${date}/email`); toast(r.message, "ok"); }
+      catch (e) { toast(e.message, "err"); }
+      setBusy(emailBtn, false);
+    };
+
+    const refresh = async () => {
+      let d;
+      try { d = await api("GET", `/api/admin/day/${date}`); } catch (e) { return; }
+      if (parseHash().path !== "/cozinha/confirmados") return;
+      const $stats = document.getElementById("k-stats");
+      if (!$stats) return;
+      $stats.innerHTML = statsHtml(d.confirmed_totals, d.reserved_totals, true);
+      const conf = d.orders.filter((o) => o.confirmed_at).sort((a, b) => b.confirmed_at.localeCompare(a.confirmed_at));
+      const pend = d.orders.filter((o) => !o.confirmed_at);
+      document.getElementById("k-confirmed").innerHTML = conf.length ? conf.map((o) => `
+        <li><span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
+        <div class="sub">${CAT_LABEL[o.category]} · ${h(o.dish_name)}</div></div><span class="tick">✓ ${timeOf(o.confirmed_at)}</span></li>`).join("")
+        : `<li class="empty" style="display:block">Ainda ninguém confirmou presença.</li>`;
+      document.getElementById("k-pending").innerHTML = pend.length ? pend.map((o) => `
+        <li><span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
+        <div class="sub">${CAT_LABEL[o.category]} · ${h(o.dish_name)}</div></div><span class="wait">a aguardar</span></li>`).join("")
+        : `<li class="empty" style="display:block">${d.orders.length ? "Todas as reservas foram confirmadas. 🎉" : "Não há reservas para este dia."}</li>`;
+      document.getElementById("k-live").textContent = `Em tempo real · atualizado às ${d.server_time.slice(11, 19)}`;
+    };
+    await refresh();
+    state.timers.push(setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 5000));
+  }
+
+  // --- Ementas
+  async function kitchenMenus(params) {
+    const date = params.get("data") || addDays(todayISO(), 1);
+    $app.innerHTML = `${kitchenNav("ementas")}
+      <div class="kitchen-layout">
+        <section class="card menu-editor" id="editor"><div class="loading"><div class="spinner"></div></div></section>
+        <section class="card"><h2>Ementas publicadas</h2><div id="menu-list"><div class="loading"><div class="spinner"></div></div></div></section>
+      </div>`;
+    loadEditor(date);
+    loadMenuList();
+  }
+
+  async function loadEditor(date) {
+    let d;
+    try { d = await api("GET", `/api/admin/menus/${date}`); } catch (e) { toast(e.message, "err"); return; }
+    const dishes = {};
+    CATS.forEach((c) => {
+      dishes[c] = d.menu ? d.menu.dishes[c].map((x) => ({ id: x.id, name: x.name })) : [];
+      if (!dishes[c].length) dishes[c].push({ id: null, name: "" });
+    });
+    state.editor = { date, dishes, notes: d.menu ? d.menu.notes : "", exists: !!d.menu, orders: d.orders, open: d.open, long: d.long_date };
+    drawEditor();
+  }
+
+  function drawEditor() {
+    const ed = state.editor;
+    const el = document.getElementById("editor");
+    if (!el) return;
+    const past = ed.date < todayISO();
+    el.innerHTML = `
+      <div class="eyebrow">${ed.exists ? "Editar ementa" : "Nova ementa"}</div>
+      <h2>Ementa do dia</h2>
+      <label class="field"><span>Data do almoço</span><input type="date" class="input" id="ed-date" value="${ed.date}" min="${todayISO()}"></label>
+      <p class="small muted" style="text-transform:none">${h(cap(ed.long))} · pedidos até às ${state.session.deadline_hour}h00 do dia anterior
+        ${ed.open ? `<span class="badge badge-open">aberto</span>` : `<span class="badge badge-closed">prazo encerrado</span>`}
+        ${ed.orders ? `· <b>${ed.orders} reserva(s)</b>` : ""}</p>
+      ${past ? `<div class="notice notice-warn"><span class="ico">⚠️</span><div>Este dia já passou e não pode ser alterado.</div></div>` : ""}
+      <div class="cats">
+      ${CATS.map((c) => `
+        <div class="cat-block ${c}">
+          <span class="cat-label c-${c}">${CAT_ICON[c]} ${CAT_LABEL[c]} <small class="muted" style="text-transform:none;letter-spacing:0">(obrigatório)</small></span>
+          ${ed.dishes[c].map((d, i) => `
+            <div class="dish-input">
+              <input class="input" data-cat="${c}" data-i="${i}" value="${h(d.name)}" placeholder="Nome do prato de ${CAT_LABEL[c].toLowerCase()}" maxlength="120">
+              ${ed.dishes[c].length > 1 ? `<button type="button" class="icon-btn" data-remove="${c}" data-i="${i}" aria-label="Remover prato">✕</button>` : ""}
+            </div>`).join("")}
+          <button type="button" class="btn btn-light btn-sm" style="margin-top:10px" data-add="${c}">+ Adicionar prato</button>
+        </div>`).join("")}
+      </div>
+      <label class="field"><span>Observações (opcional)</span><textarea class="input" id="ed-notes" maxlength="300" placeholder="Ex.: sopa de legumes e fruta incluídas">${h(ed.notes)}</textarea></label>
+      <div class="actions ${ed.exists && !ed.orders ? "" : "single"}">
+        <button class="btn btn-accent" id="ed-save" ${past ? "disabled" : ""}>📣 ${ed.exists ? "Guardar alterações" : "Publicar ementa"}</button>
+        ${ed.exists && !ed.orders ? `<button class="btn btn-danger" id="ed-delete">Apagar ementa</button>` : ""}
+      </div>`;
+
+    el.querySelector("#ed-date").onchange = (e) => { if (e.target.value) { history.replaceState(null, "", `#/cozinha/ementas?data=${e.target.value}`); loadEditor(e.target.value); } };
+    el.querySelectorAll("input[data-cat]").forEach((inp) => {
+      inp.oninput = () => { ed.dishes[inp.dataset.cat][Number(inp.dataset.i)].name = inp.value; };
+    });
+    el.querySelector("#ed-notes").oninput = (e) => { ed.notes = e.target.value; };
+    el.querySelectorAll("[data-add]").forEach((b) => {
+      b.onclick = () => {
+        const c = b.dataset.add;
+        if (ed.dishes[c].length >= 10) return toast("Máximo de 10 pratos por categoria.", "err");
+        ed.dishes[c].push({ id: null, name: "" });
+        drawEditor();
+        const inputs = document.querySelectorAll(`input[data-cat=${c}]`);
+        inputs[inputs.length - 1].focus();
+      };
+    });
+    el.querySelectorAll("[data-remove]").forEach((b) => {
+      b.onclick = () => { ed.dishes[b.dataset.remove].splice(Number(b.dataset.i), 1); drawEditor(); };
+    });
+    const save = el.querySelector("#ed-save");
+    save.onclick = async () => {
+      for (const c of CATS) {
+        if (!ed.dishes[c].some((d) => d.name.trim())) { toast(`A categoria ${CAT_LABEL[c]} é obrigatória: indique pelo menos um prato.`, "err"); return; }
+      }
+      setBusy(save, true, "A publicar…");
+      try {
+        const r = await api("PUT", `/api/admin/menus/${ed.date}`, {
+          notes: ed.notes,
+          dishes: Object.fromEntries(CATS.map((c) => [c, ed.dishes[c].filter((d) => d.name.trim()).map((d) => ({ id: d.id, name: d.name }))])),
+        });
+        toast(r.message, "ok");
+        loadEditor(ed.date);
+        loadMenuList();
+      } catch (e) { toast(e.message, "err"); setBusy(save, false); }
+    };
+    const del = el.querySelector("#ed-delete");
+    if (del) del.onclick = async () => {
+      if (!confirm(`Apagar a ementa de ${shortDate(ed.date)}?`)) return;
+      try { const r = await api("DELETE", `/api/admin/menus/${ed.date}`); toast(r.message, "ok"); loadEditor(ed.date); loadMenuList(); }
+      catch (e) { toast(e.message, "err"); }
+    };
+  }
+
+  async function loadMenuList() {
+    let d;
+    try { d = await api("GET", "/api/admin/menus"); } catch (e) { return; }
+    const el = document.getElementById("menu-list");
+    if (!el) return;
+    if (!d.menus.length) { el.innerHTML = `<div class="empty"><div class="big">📋</div><p>Ainda não há ementas publicadas.</p></div>`; return; }
+    const today = todayISO();
+    el.innerHTML = `<ul class="list">${d.menus.map((m) => `
+      <li style="align-items:flex-start">
+        <div class="grow">
+          <div class="title">${h(cap(m.long_date))}</div>
+          <div class="menu-summary">${CATS.map((c) => `<div><b class="c-${c}">${CAT_LABEL[c]}</b> ${m.dishes[c].map((x) => h(x.name)).join(" · ")}</div>`).join("")}</div>
+          <div class="small muted">${m.orders} reserva(s) · ${m.open ? "pedidos abertos" : "prazo encerrado"}</div>
+        </div>
+        ${m.meal_date >= today ? `<a class="btn btn-light btn-sm" href="#/cozinha/ementas?data=${m.meal_date}">Editar</a>` : `<a class="btn btn-light btn-sm" href="#/cozinha/reservas?data=${m.meal_date}">Ver</a>`}
+      </li>`).join("")}</ul>`;
+  }
+
+  // --- Reservas
+  const EMAIL_STATUS = {
+    enviado: ["badge-open", "✉️ enviado"],
+    a_enviar: ["badge-muted", "a enviar…"],
+    pendente: ["badge-muted", "pendente"],
+    erro: ["badge-closed", "erro no envio"],
+    nao_configurado: ["badge-muted", "SMTP por configurar"],
+  };
+
+  async function kitchenOrders(params) {
+    const date = params.get("data") || addDays(todayISO(), 1);
+    $app.innerHTML = `${kitchenNav("reservas")}
+      <section class="card">
+        <div class="row">
+          <div><div class="eyebrow">Reservas do dia</div><h1>${h(cap(longDate(date)))}</h1></div>
+          <div class="spacer"></div>
+          <input type="date" class="input" style="max-width:200px" id="r-date" value="${date}" aria-label="Escolher dia">
+        </div>
+        <div id="r-body"><div class="loading"><div class="spinner"></div></div></div>
+      </section>`;
+    document.getElementById("r-date").onchange = (e) => { if (e.target.value) go(`#/cozinha/reservas?data=${e.target.value}`); };
+
+    const draw = async () => {
+      let d;
+      try { d = await api("GET", `/api/admin/day/${date}`); } catch (e) { return; }
+      const body = document.getElementById("r-body");
+      if (!body) return;
+      body.innerHTML = `
+        <p class="small muted">${d.open ? `Pedidos abertos até ${dateTimeOf(d.deadline)}.` : "Prazo de pedidos encerrado."} ${d.menu ? "" : "<b>Sem ementa publicada.</b>"}</p>
+        ${statsHtml(d.reserved_totals, d.reserved_totals, false)}
+        <div class="table-wrap" style="margin-top:16px">
+          <table class="data">
+            <thead><tr><th>Nome</th><th>Categoria</th><th>Prato</th><th>Registo</th><th>Email à cozinha</th><th>Presença</th></tr></thead>
+            <tbody>${d.orders.length ? d.orders.map((o) => {
+              const st = EMAIL_STATUS[o.email_status] || ["badge-muted", o.email_status];
+              return `<tr>
+                <td><b>${h(o.user_name)}</b><div class="small muted">${h(o.user_email)}</div></td>
+                <td><span class="cat-label c-${o.category}">${CAT_LABEL[o.category]}</span></td>
+                <td>${h(o.dish_name)}</td>
+                <td class="small">${dateTimeOf(o.updated_at)}</td>
+                <td><span class="badge ${st[0]}" title="${h(o.email_error)}">${st[1]}</span>
+                  <button class="btn btn-light btn-sm" data-resend="${o.id}" style="margin-top:4px">Reenviar</button></td>
+                <td>${o.confirmed_at ? `<span class="tick">✓ ${timeOf(o.confirmed_at)}</span>` : `<span class="wait">—</span>`}</td>
+              </tr>`;
+            }).join("") : `<tr><td colspan="6" class="empty">Não há reservas para este dia.</td></tr>`}</tbody>
+          </table>
+        </div>`;
+      body.querySelectorAll("[data-resend]").forEach((b) => {
+        b.onclick = async () => {
+          setBusy(b, true, "…");
+          try { const r = await api("POST", `/api/admin/orders/${b.dataset.resend}/resend`); toast(r.message, "ok"); }
+          catch (e) { toast(e.message, "err"); }
+          draw();
+        };
+      });
+    };
+    await draw();
+    state.timers.push(setInterval(() => { if (document.visibilityState === "visible") draw(); }, 15000));
+  }
+
+  // --- Colaboradores
+  async function kitchenUsers() {
+    $app.innerHTML = `${kitchenNav("colaboradores")}<section class="card"><h2>Colaboradores registados</h2><div id="u-body"><div class="loading"><div class="spinner"></div></div></div></section>`;
+    let d;
+    try { d = await api("GET", "/api/admin/users"); } catch (e) { return; }
+    const body = document.getElementById("u-body");
+    if (!d.users.length) { body.innerHTML = `<div class="empty"><div class="big">👥</div><p>Ainda não há colaboradores registados.</p></div>`; return; }
+    body.innerHTML = `<p class="small muted">${d.users.length} colaborador(es)</p><ul class="list">${d.users.map((u) => `
+      <li><div class="grow"><div class="title">${h(u.name)}</div><div class="sub">${h(u.email)} · registado em ${shortDate(u.created_at.slice(0, 10))} · ${u.orders} pedido(s)</div></div>
+      <button class="btn btn-danger btn-sm" data-del="${u.id}" data-name="${h(u.name)}">Remover</button></li>`).join("")}</ul>`;
+    body.querySelectorAll("[data-del]").forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm(`Remover ${b.dataset.name}? As reservas desta pessoa também serão apagadas.`)) return;
+        try { const r = await api("DELETE", `/api/admin/users/${b.dataset.del}`); toast(r.message, "ok"); kitchenUsers(); }
+        catch (e) { toast(e.message, "err"); }
+      };
+    });
+  }
+
+  // --- Definições
+  async function kitchenSettings() {
+    $app.innerHTML = `${kitchenNav("definicoes")}<section class="card" id="s-body"><div class="loading"><div class="spinner"></div></div></section>`;
+    let d;
+    try { d = await api("GET", "/api/admin/status"); } catch (e) { return; }
+    document.getElementById("s-body").innerHTML = `
+      <h2>Definições</h2>
+      <ul class="list">
+        <li><div class="grow"><div class="title">Envio de email (SMTP)</div><div class="sub">${d.smtp_configured ? `Servidor ${h(d.smtp_host)}` : "Não configurado — defina SMTP_HOST e KITCHEN_EMAIL no ficheiro .env"}</div></div>
+          <span class="badge ${d.smtp_configured ? "badge-open" : "badge-closed"}">${d.smtp_configured ? "ativo" : "inativo"}</span></li>
+        <li><div class="grow"><div class="title">Email da cozinha</div><div class="sub">${h(d.kitchen_email || "—")}</div></div></li>
+        <li><div class="grow"><div class="title">Hora limite dos pedidos</div><div class="sub">${d.deadline_hour}h00 do dia anterior (${h(d.timezone)})</div></div></li>
+        <li><div class="grow"><div class="title">Colaboradores registados</div><div class="sub">${d.users}</div></div></li>
+        <li><div class="grow"><div class="title">Hora do servidor</div><div class="sub">${dateTimeOf(d.server_time)}</div></div></li>
+      </ul>
+      <div class="actions single"><button class="btn btn-outline" id="s-test">✉️ Enviar email de teste à cozinha</button></div>
+      <p class="small muted" style="margin-top:14px">As credenciais são alteradas no ficheiro <b>.env</b> do servidor (reinicie o contentor depois de alterar).</p>`;
+    const b = document.getElementById("s-test");
+    b.onclick = async () => {
+      setBusy(b, true, "A enviar…");
+      try { const r = await api("POST", "/api/admin/test-email"); toast(r.message, "ok"); } catch (e) { toast(e.message, "err"); }
+      setBusy(b, false);
+    };
+  }
+
+  // ------------------------------------------------------------------ Administração
+  // Caixa "confirme o seu email" (com o link direto em modo de teste)
+  function confirmBox(result, email) {
+    return `
+      <div class="notice notice-warn" style="margin-top:14px"><span class="ico">📧</span><div>
+        <div>${h(result.message)}</div>
+        ${result.link ? `<a class="btn btn-accent btn-sm" style="margin-top:10px" href="${h(result.link)}">Abrir link de confirmação (modo de teste)</a>` : ""}
+        ${email ? `<button type="button" class="btn btn-light btn-sm" style="margin-top:10px" data-resend-email="${h(email)}">Reenviar email de confirmação</button>` : ""}
+      </div></div>`;
+  }
+
+  function bindResend(root) {
+    root.querySelectorAll("[data-resend-email]").forEach((b) => {
+      b.onclick = async () => {
+        setBusy(b, true, "A enviar…");
+        try {
+          const r = await api("POST", "/api/auth/resend-confirmation", { email: b.dataset.resendEmail });
+          const slot = document.getElementById("sys-status");
+          if (slot) { slot.innerHTML = confirmBox(r, b.dataset.resendEmail); bindResend(slot); }
+          toast(r.message, "ok");
+        } catch (e) { toast(e.message, "err"); setBusy(b, false); }
+      };
+    });
+  }
+
+  async function renderSysLogin(mode) {
+    let canCreate = false;
+    try { canCreate = (await api("GET", "/api/auth/sysadmin-setup")).can_create; } catch (e) { /* ignora */ }
+    if (mode !== "create" || !canCreate) mode = "login";
+    $app.innerHTML = `
+      <div class="auth-wrap">
+        <div class="auth-hero">
+          <div class="plate" aria-hidden="true">🛡️</div>
+          <h1>Administração</h1>
+          <p class="muted">Contas, contas de email, listas de refeições e testes de impressora.</p>
+        </div>
+        <div class="card">
+          ${canCreate ? `<div class="tabs" role="tablist">
+            <button type="button" class="${mode === "login" ? "active" : ""}" data-mode="login">Entrar</button>
+            <button type="button" class="${mode === "create" ? "active" : ""}" data-mode="create">Criar credenciais</button>
+          </div>` : ""}
+          ${mode === "login" ? `
+          <form id="sys-form">
+            <label class="field"><span>Email ou utilizador</span><input class="input" name="username" autocomplete="username" required></label>
+            <label class="field"><span>Palavra-passe</span><input class="input" name="password" type="password" autocomplete="current-password" required></label>
+            <button class="btn btn-block" type="submit">Entrar na Administração</button>
+          </form>` : `
+          <p class="small muted" style="margin-top:0">Crie as credenciais da primeira conta de Administração. Só ficam ativas depois de
+            <b>confirmar o email</b> através do link que lhe vamos enviar.</p>
+          <form id="sys-create">
+            <label class="field"><span>Nome</span><input class="input" name="name" autocomplete="name" required maxlength="80"></label>
+            <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" required placeholder="nome@empresa.pt"></label>
+            <label class="field"><span>Palavra-passe</span><input class="input" name="password" type="password" autocomplete="new-password" required minlength="8" placeholder="Mínimo 8 caracteres"></label>
+            <label class="field"><span>Repetir palavra-passe</span><input class="input" name="password2" type="password" autocomplete="new-password" required minlength="8"></label>
+            <button class="btn btn-accent btn-block" type="submit">Criar e enviar email de confirmação</button>
+          </form>`}
+          <div id="sys-status"></div>
+        </div>
+        <a class="kitchen-link" href="#/entrar">← Voltar ao início</a>
+        ${demoBox()}
+      </div>`;
+    $app.querySelectorAll(".tabs button").forEach((b) => { b.onclick = () => renderSysLogin(b.dataset.mode); });
+    const status = document.getElementById("sys-status");
+
+    const form = document.getElementById("sys-form");
+    if (form) form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btn = form.querySelector("button");
+      setBusy(btn, true);
+      status.innerHTML = "";
+      try {
+        await api("POST", "/api/auth/sysadmin-login", Object.fromEntries(new FormData(form).entries()));
+        await loadSession();
+        go("#/admin/listas");
+      } catch (e) {
+        setBusy(btn, false);
+        if (e.data && e.data.unverified) {
+          status.innerHTML = confirmBox({ message: e.message }, e.data.email);
+          bindResend(status);
+        } else toast(e.message, "err");
+      }
+    };
+
+    const create = document.getElementById("sys-create");
+    if (create) create.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = Object.fromEntries(new FormData(create).entries());
+      if (fd.password !== fd.password2) { toast("As palavras-passe não coincidem.", "err"); return; }
+      if (fd.password.length < 8) { toast("A palavra-passe deve ter pelo menos 8 caracteres.", "err"); return; }
+      const btn = create.querySelector("button");
+      setBusy(btn, true, "A enviar email…");
+      try {
+        const r = await api("POST", "/api/auth/sysadmin-register", { name: fd.name, email: fd.email, password: fd.password });
+        create.remove();
+        status.innerHTML = `<h2 style="margin-top:4px">Confirme o seu email</h2>` + confirmBox(r, fd.email.trim().toLowerCase());
+        bindResend(status);
+      } catch (e) { toast(e.message, "err"); setBusy(btn, false); }
+    };
+  }
+
+  function sysNav(tab) {
+    const items = [
+      ["listas", "📊 Listas de refeições"],
+      ["contas", "👥 Contas"],
+      ["email", "✉️ Contas de email"],
+      ["impressora", "🖨️ Impressora"],
+    ];
+    return `<nav class="nav-tabs">${items.map(([k, l]) => `<a href="#/admin/${k}" class="${tab === k ? "active" : ""}">${l}</a>`).join("")}
+      <a href="#/cozinha/confirmados">👩‍🍳 Painel da cozinha</a></nav>`;
+  }
+
+  function renderSys(tab, params) {
+    const views = { listas: sysLists, contas: sysAccounts, email: sysEmail, impressora: sysPrinter };
+    (views[tab] || sysLists)(params);
+  }
+
+  // --- Listas de refeições
+  function mondayOf(iso) {
+    const d = parseISODate(iso);
+    const back = (d.getDay() + 6) % 7;
+    return addDays(iso, -back);
+  }
+
+  async function sysLists(params) {
+    const today = todayISO();
+    const f = {
+      de: params.get("de") || today.slice(0, 8) + "01",
+      ate: params.get("ate") || addDays(today, 7),
+      categoria: params.get("categoria") || "",
+      utilizador: params.get("utilizador") || "",
+      estado: params.get("estado") || "",
+    };
+    $app.innerHTML = `${sysNav("listas")}
+      <section class="card">
+        <div class="eyebrow">Administração</div>
+        <h1>Listas de refeições</h1>
+        <form id="l-form" class="filters">
+          <label class="field"><span>De</span><input type="date" class="input" name="de" value="${f.de}" required></label>
+          <label class="field"><span>Até</span><input type="date" class="input" name="ate" value="${f.ate}" required></label>
+          <label class="field"><span>Categoria</span><select class="input" name="categoria">
+            <option value="">Todas</option>${CATS.map((c) => `<option value="${c}" ${f.categoria === c ? "selected" : ""}>${CAT_LABEL[c]}</option>`).join("")}</select></label>
+          <label class="field"><span>Colaborador</span><select class="input" name="utilizador" id="l-user"><option value="">Todos</option></select></label>
+          <label class="field"><span>Estado</span><select class="input" name="estado">
+            <option value="">Todas</option>
+            <option value="confirmados" ${f.estado === "confirmados" ? "selected" : ""}>Só confirmadas</option>
+            <option value="por_confirmar" ${f.estado === "por_confirmar" ? "selected" : ""}>Só por confirmar</option></select></label>
+          <button class="btn btn-accent" type="submit" style="align-self:end;margin-bottom:14px">📊 Gerar lista</button>
+        </form>
+        <div class="row">
+          <button class="btn btn-light btn-sm" data-range="hoje">Hoje</button>
+          <button class="btn btn-light btn-sm" data-range="amanha">Amanhã</button>
+          <button class="btn btn-light btn-sm" data-range="semana">Esta semana</button>
+          <button class="btn btn-light btn-sm" data-range="proxima">Próxima semana</button>
+          <button class="btn btn-light btn-sm" data-range="mes">Este mês</button>
+          <button class="btn btn-light btn-sm" data-range="passado">Mês passado</button>
+        </div>
+      </section>
+      <div id="l-result" style="margin-top:16px"><div class="loading"><div class="spinner"></div></div></div>`;
+
+    const form = document.getElementById("l-form");
+    api("GET", "/api/sys/users?role=user").then((d) => {
+      const sel = document.getElementById("l-user");
+      if (!sel) return;
+      sel.innerHTML = `<option value="">Todos</option>` + d.users.map((u) => `<option value="${u.id}" ${String(u.id) === f.utilizador ? "selected" : ""}>${h(u.name)}</option>`).join("");
+    }).catch(() => {});
+
+    const qs = () => new URLSearchParams(Object.entries(Object.fromEntries(new FormData(form).entries())).filter(([, v]) => v)).toString();
+    form.onsubmit = (ev) => { ev.preventDefault(); history.replaceState(null, "", `#/admin/listas?${qs()}`); draw(); };
+    $app.querySelectorAll("[data-range]").forEach((b) => {
+      b.onclick = () => {
+        const t = todayISO();
+        let a = t, z = t;
+        if (b.dataset.range === "amanha") { a = z = addDays(t, 1); }
+        if (b.dataset.range === "semana") { a = mondayOf(t); z = addDays(a, 6); }
+        if (b.dataset.range === "proxima") { a = addDays(mondayOf(t), 7); z = addDays(a, 6); }
+        if (b.dataset.range === "mes") { a = t.slice(0, 8) + "01"; z = addDays(addDays(a, 32).slice(0, 8) + "01", -1); }
+        if (b.dataset.range === "passado") { z = addDays(t.slice(0, 8) + "01", -1); a = z.slice(0, 8) + "01"; }
+        form.de.value = a; form.ate.value = z;
+        form.requestSubmit ? form.requestSubmit() : form.onsubmit(new Event("submit"));
+      };
+    });
+
+    async function draw() {
+      const q = qs();
+      const box = document.getElementById("l-result");
+      let d;
+      try { d = await api("GET", `/api/sys/meals?${q}`); } catch (e) { box.innerHTML = `<div class="card"><div class="notice notice-danger"><span class="ico">⚠️</span><div>${h(e.message)}</div></div></div>`; return; }
+      const t = d.totals;
+      box.innerHTML = `
+        <section class="card">
+          <div class="row"><div><div class="eyebrow">Resultado</div><h2 style="margin:0">${h(d.label)}</h2></div></div>
+          <div class="stats" style="margin-top:14px">
+            ${CATS.map((c) => `<div class="stat ${c}"><span>${CAT_LABEL[c]}</span><b>${t[c]}</b></div>`).join("")}
+            <div class="stat total"><span>Total</span><b>${t.total}</b><small>${t.confirmed} confirmadas</small></div>
+          </div>
+          <div class="actions" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
+            <button class="btn btn-accent" id="l-print">🖨️ Imprimir (A4)</button>
+            <a class="btn" href="/api/sys/meals/pdf?${q}" target="_blank" rel="noopener">📄 PDF</a>
+            <a class="btn btn-outline" href="/api/sys/meals/csv?${q}">📗 Excel (CSV)</a>
+            <button class="btn btn-outline" id="l-email">✉️ Enviar por email</button>
+          </div>
+        </section>
+        <div class="kitchen-layout" style="margin-top:16px">
+          <section class="card"><h2>Resumo por dia</h2>
+            <div class="table-wrap"><table class="data"><thead><tr><th>Dia</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th><th>Confirm.</th></tr></thead>
+            <tbody>${d.per_day.length ? d.per_day.map((x) => `<tr><td>${h(cap(longDate(x.meal_date)))}</td><td>${x.carne}</td><td>${x.peixe}</td><td>${x.vegan}</td><td><b>${x.total}</b></td><td>${x.confirmed}</td></tr>`).join("")
+              : `<tr><td colspan="6" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
+          </section>
+          <section class="card"><h2>Totais por prato</h2>
+            <ul class="list">${d.per_dish.length ? d.per_dish.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${CAT_LABEL[x.category]}</div></div><b>${x.count}</b></li>`).join("")
+              : `<li class="empty" style="display:block">—</li>`}</ul>
+          </section>
+        </div>
+        <section class="card" style="margin-top:16px"><h2>Detalhe (${d.rows.length})</h2>
+          <div class="table-wrap"><table class="data"><thead><tr><th>Data</th><th>Nome</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
+          <tbody>${d.rows.length ? d.rows.map((r) => `<tr><td>${shortDate(r.meal_date)}</td><td><b>${h(r.user_name)}</b></td><td><span class="cat-label c-${r.category}">${CAT_LABEL[r.category]}</span></td><td>${h(r.dish_name)}</td>
+            <td>${r.confirmed_at ? `<span class="tick">✓ ${timeOf(r.confirmed_at)}</span>` : `<span class="wait">—</span>`}</td></tr>`).join("")
+            : `<tr><td colspan="5" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
+        </section>`;
+      document.getElementById("l-print").onclick = () => {
+        const w = window.open(`/admin/imprimir-lista?${q}`, "_blank");
+        if (!w) location.href = `/admin/imprimir-lista?${q}`;
+      };
+      const eb = document.getElementById("l-email");
+      eb.onclick = async () => {
+        setBusy(eb, true, "A enviar…");
+        try { const r = await api("POST", `/api/sys/meals/email?${q}`); toast(r.message, "ok"); } catch (e) { toast(e.message, "err"); }
+        setBusy(eb, false);
+      };
+    }
+    draw();
+  }
+
+  // --- Contas de utilizadores
+  async function sysAccounts(params) {
+    const filter = params.get("tipo") || "";
+    $app.innerHTML = `${sysNav("contas")}
+      <div class="kitchen-layout">
+        <section class="card" id="a-editor"></section>
+        <section class="card">
+          <div class="row"><h2 style="margin:0">Contas</h2><div class="spacer"></div>
+            <select class="input" id="a-filter" style="max-width:200px" aria-label="Filtrar">
+              <option value="">Todas</option><option value="user" ${filter === "user" ? "selected" : ""}>Colaboradores</option>
+              <option value="kitchen" ${filter === "kitchen" ? "selected" : ""}>Cozinha</option>
+              <option value="sysadmin" ${filter === "sysadmin" ? "selected" : ""}>Administração</option></select></div>
+          <div id="a-notice"></div>
+          <div id="a-list"><div class="loading"><div class="spinner"></div></div></div>
+        </section>
+      </div>`;
+    document.getElementById("a-filter").onchange = (e) => go(`#/admin/contas${e.target.value ? `?tipo=${e.target.value}` : ""}`);
+    let users = [];
+
+    function editor(u) {
+      const editing = !!u;
+      u = u || { name: "", email: "", role: "user", active: 1 };
+      const el = document.getElementById("a-editor");
+      el.innerHTML = `
+        <div class="eyebrow">${editing ? "Editar conta" : "Nova conta"}</div>
+        <h2>${editing ? h(u.name) : "Adicionar utilizador"}</h2>
+        <form id="a-form">
+          <label class="field"><span>Tipo de conta</span><select class="input" name="role">
+            <option value="user" ${u.role === "user" ? "selected" : ""}>Colaborador (faz pedidos)</option>
+            <option value="kitchen" ${u.role === "kitchen" ? "selected" : ""}>Cozinha (painel da cozinha)</option>
+            <option value="sysadmin" ${u.role === "sysadmin" ? "selected" : ""}>Administração (confirmação por email)</option></select></label>
+          <label class="field"><span>Nome</span><input class="input" name="name" value="${h(u.name)}" required maxlength="80"></label>
+          <label class="field"><span>Email (é o nome de utilizador)</span><input class="input" name="email" type="email" value="${h(u.email)}" required></label>
+          <label class="field"><span>${editing ? "Nova palavra-passe (deixe vazio para manter)" : "Palavra-passe"}</span>
+            <input class="input" name="password" type="text" autocomplete="new-password" minlength="6" placeholder="Mínimo 6 caracteres"></label>
+          <label class="check"><input type="checkbox" name="active" ${u.active ? "checked" : ""}> Conta ativa (pode entrar na app)</label>
+          <div class="actions ${editing ? "" : "single"}">
+            <button class="btn btn-accent" type="submit">${editing ? "💾 Guardar alterações" : "➕ Criar conta"}</button>
+            ${editing ? `<button class="btn btn-light" type="button" id="a-cancel">Cancelar</button>` : ""}
+          </div>
+        </form>
+        <p class="small muted" style="margin-top:12px">As contas de cozinha entram em «Acesso da cozinha» com o email e a palavra-passe.
+          As contas de <b>Administração</b> precisam de palavra-passe com 8 ou mais caracteres e só ficam ativas depois de a pessoa
+          <b>confirmar o email</b> no link que recebe.</p>`;
+      const form = document.getElementById("a-form");
+      if (editing) document.getElementById("a-cancel").onclick = () => editor(null);
+      form.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const fd = Object.fromEntries(new FormData(form).entries());
+        const body = { name: fd.name, email: fd.email, role: fd.role, active: !!fd.active, password: fd.password || null };
+        const btn = form.querySelector("button[type=submit]");
+        setBusy(btn, true);
+        try {
+          const r = editing ? await api("PUT", `/api/sys/users/${u.id}`, body) : await api("POST", "/api/sys/users", body);
+          toast(r.message, r.error ? "err" : "ok");
+          const notice = document.getElementById("a-notice");
+          if (notice) notice.innerHTML = (r.link || r.sent === false || r.sent === true) ? confirmBox(r, null) : "";
+          editor(null);
+          load();
+        } catch (e) { toast(e.message, "err"); setBusy(btn, false); }
+      };
+    }
+
+    async function load() {
+      let d;
+      try { d = await api("GET", `/api/sys/users${filter ? `?role=${filter}` : ""}`); } catch (e) { return; }
+      users = d.users;
+      const el = document.getElementById("a-list");
+      if (!el) return;
+      el.innerHTML = users.length ? `<p class="small muted">${users.length} conta(s)</p><ul class="list">${users.map((u) => `
+        <li><div class="grow"><div class="title">${h(u.name)} <span class="badge ${u.role === "user" ? "badge-open" : "badge-muted"}">${u.role === "sysadmin" ? "🛡️ " : ""}${h(u.role_label)}</span>
+          ${u.active ? "" : `<span class="badge badge-closed">desativada</span>`}
+          ${u.email_verified ? "" : `<span class="badge badge-closed">📧 email por confirmar</span>`}</div>
+          <div class="sub">${h(u.email)} · ${u.orders} pedido(s)</div></div>
+          ${u.email_verified ? "" : `<button class="btn btn-outline btn-sm" data-resend="${u.id}">Reenviar confirmação</button>`}
+          <button class="btn btn-light btn-sm" data-edit="${u.id}">Editar</button>
+          ${u.id === state.session.user.id ? "" : `<button class="btn btn-danger btn-sm" data-del="${u.id}">Remover</button>`}</li>`).join("")}</ul>`
+        : `<div class="empty"><div class="big">👥</div><p>Ainda não há contas.</p></div>`;
+      el.querySelectorAll("[data-edit]").forEach((b) => { b.onclick = () => { editor(users.find((x) => x.id === Number(b.dataset.edit))); window.scrollTo({ top: 0, behavior: "smooth" }); }; });
+      el.querySelectorAll("[data-resend]").forEach((b) => {
+        b.onclick = async () => {
+          setBusy(b, true, "A enviar…");
+          try {
+            const r = await api("POST", `/api/sys/users/${b.dataset.resend}/resend`);
+            toast(r.message, "ok");
+            document.getElementById("a-notice").innerHTML = confirmBox(r, null);
+          } catch (e) { toast(e.message, "err"); }
+          setBusy(b, false);
+        };
+      });
+      el.querySelectorAll("[data-del]").forEach((b) => {
+        b.onclick = async () => {
+          const u = users.find((x) => x.id === Number(b.dataset.del));
+          if (!confirm(`Remover a conta de ${u.name}? Os pedidos desta pessoa também serão apagados.`)) return;
+          try { const r = await api("DELETE", `/api/sys/users/${u.id}`); toast(r.message, "ok"); load(); } catch (e) { toast(e.message, "err"); }
+        };
+      });
+    }
+    editor(null);
+    load();
+  }
+
+  // --- Contas de email
+  async function sysEmail() {
+    $app.innerHTML = `${sysNav("email")}<div id="e-body"><div class="loading"><div class="spinner"></div></div></div>`;
+    let d;
+    try { d = await api("GET", "/api/sys/email"); } catch (e) { return; }
+    const s = d.smtp;
+    const recips = d.recipients;
+    document.getElementById("e-body").innerHTML = `
+      <div class="kitchen-layout">
+        <section class="card">
+          <div class="eyebrow">Conta que envia os emails</div>
+          <h2>Conta de envio (SMTP)</h2>
+          <div class="notice ${s.source === "app" ? "notice-ok" : "notice-info"}" style="margin-bottom:14px"><span class="ico">${s.source === "app" ? "✅" : "ℹ️"}</span>
+            <div>${s.source === "app" ? "A usar a conta definida aqui na Administração." : (s.host ? "A usar a conta do ficheiro .env do servidor. Pode substituí-la aqui." : "Ainda não há conta de envio. Preencha os dados abaixo.")}</div></div>
+          <div class="row" style="margin-bottom:12px"><span class="small muted">Preencher com:</span>
+            <button class="btn btn-light btn-sm" data-preset="m365">Microsoft 365</button>
+            <button class="btn btn-light btn-sm" data-preset="gmail">Gmail</button></div>
+          <form id="smtp-form">
+            <label class="field"><span>Servidor SMTP</span><input class="input" name="host" value="${h(s.host)}" placeholder="smtp.exemplo.pt"></label>
+            <label class="field"><span>Porta</span><input class="input" name="port" type="number" min="1" max="65535" value="${s.port || 587}"></label>
+            <label class="field"><span>Utilizador</span><input class="input" name="user" value="${h(s.user)}" autocomplete="off" placeholder="refeitorio@empresa.pt"></label>
+            <label class="field"><span>Palavra-passe</span><input class="input" name="password" type="password" autocomplete="new-password" placeholder="${s.has_password ? "•••••• (guardada — deixe vazio para manter)" : "Palavra-passe da conta"}"></label>
+            <label class="field"><span>Remetente (aparece como «De»)</span><input class="input" name="sender" value="${h(s.sender)}" placeholder="refeitorio@empresa.pt"></label>
+            <label class="check"><input type="checkbox" name="secure" ${s.secure ? "checked" : ""}> Ligação SSL direta (normalmente porta 465)</label>
+            <label class="check"><input type="checkbox" name="starttls" ${s.starttls ? "checked" : ""}> Usar STARTTLS (normalmente porta 587)</label>
+            <div class="actions ${s.saved_in_app ? "" : "single"}">
+              <button class="btn btn-accent" type="submit">💾 Guardar conta de envio</button>
+              ${s.saved_in_app ? `<button class="btn btn-light" type="button" id="smtp-reset">Voltar a usar o .env</button>` : ""}
+            </div>
+          </form>
+          <p class="small muted" style="margin-top:12px">A palavra-passe fica guardada apenas no servidor do refeitório.</p>
+        </section>
+        <div>
+          <section class="card">
+            <div class="eyebrow">Quem recebe os emails</div>
+            <h2>Contas de email de destino</h2>
+            ${recips.length ? "" : `<div class="notice notice-info" style="margin-bottom:12px"><span class="ico">ℹ️</span><div>Sem contas na lista: os emails vão para <b>${h(d.env_kitchen_email || "— (nenhum definido no .env)")}</b>.</div></div>`}
+            <ul class="list">${recips.map((r) => `
+              <li style="flex-wrap:wrap"><div class="grow"><div class="title">${h(r.email)}</div><div class="sub">${h(r.name || "")}</div>
+                <label class="check small"><input type="checkbox" data-r="${r.id}" data-k="receive_orders" ${r.receive_orders ? "checked" : ""}> PDF de cada pedido</label>
+                <label class="check small"><input type="checkbox" data-r="${r.id}" data-k="receive_reports" ${r.receive_reports ? "checked" : ""}> Relatórios e listas</label>
+                <label class="check small"><input type="checkbox" data-r="${r.id}" data-k="active" ${r.active ? "checked" : ""}> Ativa</label></div>
+                <button class="btn btn-danger btn-sm" data-rdel="${r.id}">Remover</button></li>`).join("")}</ul>
+            <form id="r-form" style="margin-top:14px">
+              <label class="field"><span>Nome (opcional)</span><input class="input" name="name" placeholder="Ex.: Chefe de cozinha"></label>
+              <label class="field"><span>Email</span><input class="input" name="email" type="email" required placeholder="cozinha@empresa.pt"></label>
+              <label class="check"><input type="checkbox" name="receive_orders" checked> Recebe o PDF de cada pedido</label>
+              <label class="check"><input type="checkbox" name="receive_reports" checked> Recebe relatórios e listas</label>
+              <button class="btn btn-block" type="submit" style="margin-top:8px">➕ Adicionar conta de email</button>
+            </form>
+          </section>
+          <section class="card">
+            <h2>Enviar email de teste</h2>
+            <form id="t-form">
+              <label class="field"><span>Para (vazio = contas de destino)</span><input class="input" name="to" type="email" placeholder="${h(d.effective_orders.join(", ") || "email@empresa.pt")}"></label>
+              <button class="btn btn-outline btn-block" type="submit">✉️ Enviar teste</button>
+            </form>
+          </section>
+        </div>
+      </div>`;
+
+    const sf = document.getElementById("smtp-form");
+    $app.querySelectorAll("[data-preset]").forEach((b) => {
+      b.onclick = () => {
+        const m365 = b.dataset.preset === "m365";
+        sf.host.value = m365 ? "smtp.office365.com" : "smtp.gmail.com";
+        sf.port.value = m365 ? 587 : 465;
+        sf.secure.checked = !m365;
+        sf.starttls.checked = m365;
+        toast(m365 ? "Microsoft 365: use o email e a palavra-passe da conta (SMTP autenticado ativo)." : "Gmail: use uma «palavra-passe de aplicação» da conta Google.");
+      };
+    });
+    sf.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btn = sf.querySelector("button[type=submit]");
+      setBusy(btn, true);
+      try {
+        const r = await api("PUT", "/api/sys/email/smtp", {
+          host: sf.host.value, port: Number(sf.port.value) || 587, user: sf.user.value, password: sf.password.value || null,
+          secure: sf.secure.checked, starttls: sf.starttls.checked, sender: sf.sender.value,
+        });
+        toast(r.message, "ok"); sysEmail();
+      } catch (e) { toast(e.message, "err"); setBusy(btn, false); }
+    };
+    const reset = document.getElementById("smtp-reset");
+    if (reset) reset.onclick = async () => {
+      if (!confirm("Remover a conta de envio guardada na app e voltar a usar a do ficheiro .env?")) return;
+      try { const r = await api("PUT", "/api/sys/email/smtp", { host: "" }); toast(r.message, "ok"); sysEmail(); } catch (e) { toast(e.message, "err"); }
+    };
+    $app.querySelectorAll("input[data-r]").forEach((cb) => {
+      cb.onchange = async () => {
+        const r = recips.find((x) => x.id === Number(cb.dataset.r));
+        r[cb.dataset.k] = cb.checked ? 1 : 0;
+        try {
+          await api("PUT", `/api/sys/email/recipients/${r.id}`, { name: r.name, email: r.email, receive_orders: !!r.receive_orders, receive_reports: !!r.receive_reports, active: !!r.active });
+          toast("Conta de email atualizada.", "ok");
+        } catch (e) { toast(e.message, "err"); }
+      };
+    });
+    $app.querySelectorAll("[data-rdel]").forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm("Remover esta conta de email?")) return;
+        try { const r = await api("DELETE", `/api/sys/email/recipients/${b.dataset.rdel}`); toast(r.message, "ok"); sysEmail(); } catch (e) { toast(e.message, "err"); }
+      };
+    });
+    const rf = document.getElementById("r-form");
+    rf.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const r = await api("POST", "/api/sys/email/recipients", { name: rf.elements["name"].value, email: rf.email.value, receive_orders: rf.receive_orders.checked, receive_reports: rf.receive_reports.checked, active: true });
+        toast(r.message, "ok"); sysEmail();
+      } catch (e) { toast(e.message, "err"); }
+    };
+    const tf = document.getElementById("t-form");
+    tf.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btn = tf.querySelector("button");
+      setBusy(btn, true, "A enviar…");
+      try { const r = await api("POST", "/api/sys/email/test", { to: tf.to.value }); toast(r.message, "ok"); } catch (e) { toast(e.message, "err"); }
+      setBusy(btn, false);
+    };
+  }
+
+  // --- Testes de impressora
+  function sysPrinter() {
+    const open = (url) => { const w = window.open(url, "_blank"); if (!w) location.href = url; };
+    const tests = [
+      ["🧾", "Página de teste A4", "Margens, régua de 10 cm, cores, cinzentos, tamanhos de letra e acentos. Abre o diálogo de impressão.", "/admin/teste-impressora?tipo=a4", "btn-accent"],
+      ["📄", "PDF de teste A4", "O mesmo teste em PDF — útil para imprimir a partir de outro computador ou guardar.", "/api/sys/printer-test.pdf", ""],
+      ["🎫", "Talão 80 mm", "Para impressoras térmicas de talões (largura 80 mm).", "/admin/teste-impressora?tipo=talao", "btn-outline"],
+      ["✅", "Relatório real de hoje", "Imprime o relatório de almoços confirmados de hoje, tal como a cozinha o vê.", `/cozinha/imprimir?data=${todayISO()}`, "btn-outline"],
+    ];
+    $app.innerHTML = `${sysNav("impressora")}
+      <div class="grid printer-grid">
+        ${tests.map(([ico, title, text, url, cls], i) => `
+          <section class="card">
+            <div class="printer-ico" aria-hidden="true">${ico}</div>
+            <h2>${title}</h2>
+            <p class="muted small">${text}</p>
+            <button class="btn ${cls} btn-block" data-test="${i}">🖨️ Testar</button>
+          </section>`).join("")}
+      </div>
+      <section class="card" style="margin-top:16px">
+        <h2>Dicas para imprimir bem</h2>
+        <ul class="tips">
+          <li>No diálogo de impressão escolha <b>A4</b>, escala <b>100%</b> (não «ajustar à página») e margens <b>predefinidas</b>.</li>
+          <li>Ative <b>«Gráficos de fundo»</b> para as cores das categorias saírem impressas.</li>
+          <li>A régua da página de teste deve medir <b>exatamente 10 cm</b>; se não medir, a escala não está a 100%.</li>
+          <li>Se os quatro cantos não aparecerem completos, a impressora está a cortar margens — aumente as margens.</li>
+        </ul>
+      </section>`;
+    $app.querySelectorAll("[data-test]").forEach((b) => { b.onclick = () => open(tests[Number(b.dataset.test)][3]); });
+  }
+
+  // ------------------------------------------------------------------ PWA
+  function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent); }
+  function isStandalone() { return window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true; }
+
+  let deferredPrompt = null;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    const slot = document.getElementById("install-slot");
+    slot.innerHTML = `<button class="btn btn-accent btn-sm" id="install-btn">📲 Instalar app</button>`;
+    document.getElementById("install-btn").onclick = async () => {
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      slot.innerHTML = "";
+    };
+  });
+
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+    window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+  }
+
+  window.addEventListener("hashchange", route);
+  window.addEventListener("online", () => $offline.classList.add("hidden"));
+  window.addEventListener("offline", () => $offline.classList.remove("hidden"));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.session && state.session.role === "user" && parseHash().path === "/") renderUserHome(true);
+  });
+  route();
+})();

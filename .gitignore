@@ -1,0 +1,8 @@
+.venv/
+data/
+shots/
+__pycache__/
+*.pyc
+.env
+data-demo/
+dist/

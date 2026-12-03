@@ -1,0 +1,14 @@
+.venv
+data
+shots
+tests
+tools
+__pycache__
+**/__pycache__
+*.pyc
+.env
+.git
+README.md
+data-demo
+dist
+deploy

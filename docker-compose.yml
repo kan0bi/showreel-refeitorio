@@ -1,0 +1,38 @@
+# SHOWREEL REFEITORIO
+#   Arrancar:             docker compose up -d --build
+#   Com HTTPS (Caddy):    docker compose --profile https up -d --build
+services:
+  refeitorio:
+    build: .
+    image: showreel-refeitorio:latest
+    container_name: showreel-refeitorio
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /app/data
+      TZ: ${APP_TIMEZONE:-Europe/Lisbon}
+    ports:
+      - "${APP_PORT:-8080}:8000"
+    volumes:
+      - ./data:/app/data          # base de dados + PDFs: NÃO apagar (é aqui que ficam os dados)
+
+  # Opcional: HTTPS automático (necessário para instalar a app no iPhone/Android).
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    container_name: showreel-caddy
+    restart: unless-stopped
+    depends_on: [refeitorio]
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-refeitorio.local}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
