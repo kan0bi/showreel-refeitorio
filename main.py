@@ -93,36 +93,47 @@ def _find_browser() -> str | None:
 
 def _seed_demo() -> None:
     """Dados fictícios só para a fotografia (base de dados temporária)."""
-    from datetime import timedelta
 
     from server import db, security, timeutil
 
     db.init()
     today = timeutil.today()
     now_iso = timeutil.iso_now()
-    menus = {
-        today: (["Frango assado com batata a murro"], ["Bacalhau com grão e ovo"], ["Lasanha de legumes"]),
-        today + timedelta(days=1): (["Bife de peru grelhado com arroz de legumes", "Febras de porco com migas"],
-                                    ["Filetes de pescada com arroz de tomate"],
-                                    ["Caril de grão com arroz basmati"]),
-        today + timedelta(days=2): (["Rojões com batata cozida"], ["Salmão no forno com legumes salteados", "Caldeirada de peixe"],
-                                    ["Hambúrguer de feijão preto com salada"]),
+    # só há almoços em dias úteis (sem fins de semana nem feriados)
+    day0 = today if timeutil.is_meal_day(today) else timeutil.next_meal_day(today)
+    day1 = timeutil.next_meal_day(day0)
+    day2 = timeutil.next_meal_day(day1)
+    menus = {  # 2 pratos de carne, 1 de peixe, 1 vegan, 1 de dieta
+        day0: (["Frango assado com batata a murro", "Bifinhos de porco com cogumelos"], ["Bacalhau com grão e ovo"],
+               ["Lasanha de legumes"], ["Peito de peru grelhado com legumes cozidos"]),
+        day1: (["Bife de peru grelhado com arroz de legumes", "Febras de porco com migas"],
+               ["Filetes de pescada com arroz de tomate"],
+               ["Caril de grão com arroz basmati"], ["Pescada cozida com batata e brócolos"]),
+        day2: (["Rojões com batata cozida", "Frango de caril"], ["Salmão no forno com legumes salteados"],
+               ["Hambúrguer de feijão preto com salada"], ["Frango grelhado com salada verde"]),
     }
     with db.session() as conn:
-        users = [("Ana Martins", "ana@exemplo.pt", "Showreel"), ("Bruno Costa", "bruno@exemplo.pt", "Nova Imagem"),
-                 ("Carla Sousa", "carla@exemplo.pt", "Light Film"), ("Duarte Lopes", "duarte@exemplo.pt", "Showreel")]
+        users = [("Ana Martins", "ana@exemplo.pt", "Showreel", "🎬"), ("Bruno Costa", "bruno@exemplo.pt", "Nova Imagem", ""),
+                 ("Carla Sousa", "carla@exemplo.pt", "Light Film", "🌻"), ("Duarte Lopes", "duarte@exemplo.pt", "Showreel", "")]
         ids = []
-        for name, email, company in users:
-            ids.append(conn.execute("INSERT INTO users (name, email, password_hash, created_at, company) VALUES (?,?,?,?,?)",
-                                    (name, email, security.hash_password("demo1234"), now_iso, company)).lastrowid)
+        for name, email, company, emoji in users:
+            ids.append(conn.execute("INSERT INTO users (name, email, password_hash, created_at, company, avatar_emoji) "
+                                    "VALUES (?,?,?,?,?,?)",
+                                    (name, email, security.hash_password("demo1234"), now_iso, company, emoji)).lastrowid)
         conn.execute("INSERT INTO users (name, email, password_hash, created_at, role) VALUES (?,?,?,?,'kitchen')",
                      ("Rui Chefe", "rui@exemplo.pt", security.hash_password("demo1234"), now_iso))
+        # conta de Administração (confirmada) — também pode pedir e confirmar refeições
+        conn.execute("INSERT INTO users (name, email, password_hash, created_at, role, company, avatar_emoji) "
+                     "VALUES (?,?,?,?,'sysadmin','Showreel','🛡️')",
+                     ("Sofia Admin", "admin@exemplo.pt", security.hash_password("demo1234"), now_iso))
+        # no modo de teste as credenciais iniciais (administrador / demo) continuam a funcionar
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('initial_admin_force', '1')")
         conn.execute("INSERT INTO email_recipients (name, email, created_at) VALUES (?,?,?)",
                      ("Cozinha", "cozinha@exemplo.pt", now_iso))
         dish_ids: dict = {}
         for day, cats in menus.items():
             menu_id = conn.execute("INSERT INTO menus (meal_date, notes, created_at, updated_at) VALUES (?,?,?,?)",
-                                   (day.isoformat(), "Sopa do dia e fruta incluídas." if day == today + timedelta(days=1) else "",
+                                   (day.isoformat(), "Sopa do dia e fruta incluídas." if day == day1 else "",
                                     now_iso, now_iso)).lastrowid
             for cat, names in zip(db.CATEGORIES, cats):
                 for pos, name in enumerate(names):
@@ -130,11 +141,11 @@ def _seed_demo() -> None:
                         "INSERT INTO dishes (menu_id, category, name, position) VALUES (?,?,?,?)",
                         (menu_id, cat, name, pos)).lastrowid, name)
         demo_orders = [
-            (ids[0], today, "peixe", None),
-            (ids[1], today, "carne", now_iso),
-            (ids[2], today, "vegan", now_iso),
-            (ids[3], today, "carne", None),
-            (ids[0], today + timedelta(days=1), "carne", None),
+            (ids[0], day0, "peixe", None),
+            (ids[1], day0, "carne", now_iso),
+            (ids[2], day0, "vegan", now_iso),
+            (ids[3], day0, "dieta", None),
+            (ids[0], day1, "carne", None),
         ]
         for uid, day, cat, confirmed in demo_orders:
             did, name = dish_ids[(day, cat, 0)]
@@ -159,7 +170,7 @@ def demo(port: int, open_browser: bool) -> None:
     print(f"  Abra no browser:  {url}")
     print("  Colaborador:      ana@exemplo.pt  /  demo1234")
     print("  Cozinha:          cozinha  /  demo")
-    print("  Administração:    administrador  /  demo")
+    print("  Administração:    administrador  /  demo   (ou admin@exemplo.pt / demo1234, que também faz pedidos)")
     print("  Os emails não são enviados (os PDFs ficam na pasta data-demo).")
     print("  Para terminar, feche esta janela ou carregue Ctrl+C.")
     print("=" * 64 + "\n")

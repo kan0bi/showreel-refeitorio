@@ -14,6 +14,8 @@
   --peixe-bg: #e8f1fa;
   --vegan: #2e8b57;
   --vegan-bg: #e8f5ee;
+  --dieta: #8e44ad;
+  --dieta-bg: #f4ecf8;
   --ok: #1e8e4e;
   --ok-bg: #e5f6ec;
   --warn: #9a5b00;
@@ -201,6 +203,7 @@ textarea.input { min-height: 80px; resize: vertical; }
 .c-carne { color: var(--carne); }
 .c-peixe { color: var(--peixe); }
 .c-vegan { color: var(--vegan); }
+.c-dieta { color: var(--dieta); }
 .category { margin-top: 14px; }
 .dish-list { display: grid; gap: 10px; margin-top: 8px; }
 .dish {
@@ -214,10 +217,12 @@ textarea.input { min-height: 80px; resize: vertical; }
 .dish.carne.selected { border-color: var(--carne); background: var(--carne-bg); }
 .dish.peixe.selected { border-color: var(--peixe); background: var(--peixe-bg); }
 .dish.vegan.selected { border-color: var(--vegan); background: var(--vegan-bg); }
+.dish.dieta.selected { border-color: var(--dieta); background: var(--dieta-bg); }
 .dish.selected .radio { border-color: currentColor; }
 .dish.carne.selected .radio { background: var(--carne); border-color: var(--carne); }
 .dish.peixe.selected .radio { background: var(--peixe); border-color: var(--peixe); }
 .dish.vegan.selected .radio { background: var(--vegan); border-color: var(--vegan); }
+.dish.dieta.selected .radio { background: var(--dieta); border-color: var(--dieta); }
 .dish.selected .radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #fff; }
 .dish[disabled] { cursor: not-allowed; opacity: .6; }
 .dish.mine { opacity: 1; }
@@ -239,6 +244,7 @@ textarea.input { min-height: 80px; resize: vertical; }
 .my-dish .cat-label.c-carne { color: #ff8a7e; }
 .my-dish .cat-label.c-peixe { color: #7dbdf2; }
 .my-dish .cat-label.c-vegan { color: #74d6a0; }
+.my-dish .cat-label.c-dieta { color: #d7a6ec; }
 .my-dish .name { font-size: 1.25rem; font-weight: 700; margin-top: 4px; }
 .confirmed-big { text-align: center; padding: 14px; border-radius: 16px; background: rgba(30, 158, 87, .18); color: #8ff0b8; font-weight: 800; font-size: 1.2rem; }
 .confirmed-big small { display: block; font-weight: 500; color: #c9f5dc; font-size: .9rem; margin-top: 4px; }
@@ -258,6 +264,7 @@ textarea.input { min-height: 80px; resize: vertical; }
 .stat.carne { background: var(--carne); }
 .stat.peixe { background: var(--peixe); }
 .stat.vegan { background: var(--vegan); }
+.stat.dieta { background: var(--dieta); }
 .stat.total { background: var(--ink); }
 .stat.total b { color: var(--accent); }
 .live { display: inline-flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--muted); font-weight: 600; }
@@ -274,6 +281,7 @@ textarea.input { min-height: 80px; resize: vertical; }
 .dot.carne { background: var(--carne); }
 .dot.peixe { background: var(--peixe); }
 .dot.vegan { background: var(--vegan); }
+.dot.dieta { background: var(--dieta); }
 .tick { color: var(--ok); font-weight: 800; white-space: nowrap; }
 .wait { color: var(--muted); font-weight: 600; white-space: nowrap; font-size: .9rem; }
 
@@ -281,6 +289,7 @@ textarea.input { min-height: 80px; resize: vertical; }
 .menu-editor .cat-block.carne { border-color: #f0c4bf; }
 .menu-editor .cat-block.peixe { border-color: #bcd6ee; }
 .menu-editor .cat-block.vegan { border-color: #bfe2cd; }
+.menu-editor .cat-block.dieta { border-color: #dcc3e8; }
 .dish-input { display: flex; gap: 8px; margin-top: 8px; }
 .dish-input .input { flex: 1; }
 .icon-btn { width: 54px; min-height: 54px; border-radius: 13px; border: 2px solid var(--line); background: #fff; font-size: 1.2rem; cursor: pointer; color: var(--danger); }
@@ -311,7 +320,7 @@ table.data td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertica
 @media (min-width: 720px) {
   .container { padding: 28px 24px 48px; }
   .card { padding: 24px; }
-  .stats { grid-template-columns: repeat(4, 1fr); }
+  .stats { grid-template-columns: repeat(5, 1fr); }
   .topbar-user .who { display: inline; }
   .actions { grid-template-columns: 1fr 1fr; }
   .actions.single { grid-template-columns: 1fr; }
@@ -320,9 +329,10 @@ table.data td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertica
   .user-layout { display: grid; grid-template-columns: 380px 1fr; gap: 20px; align-items: start; }
   .user-layout .side { position: sticky; top: 100px; }
   .kitchen-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
-  .menu-cats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .menu-cats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
   .menu-cats .category { margin-top: 0; }
-  .menu-editor .cats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .menu-editor .cats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .menu-editor .cat-block.carne { grid-row: span 2; }
 }
 
 /* ---------- Administração ---------- */
@@ -363,8 +373,28 @@ table.data td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertica
 .ol-group.carne .ol-head { background: var(--carne); }
 .ol-group.peixe .ol-head { background: var(--peixe); }
 .ol-group.vegan .ol-head { background: var(--vegan); }
+.ol-group.dieta .ol-head { background: var(--dieta); }
 .ol-group ul { list-style: none; margin: 0; padding: 8px 12px; border: 2px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; columns: 1; }
 .ol-group li { padding: 4px 0; }
 .ol-group small { color: var(--muted); margin-left: 4px; }
 @media (min-width: 720px) { .ol-group ul { columns: 2; } }
 @media (min-width: 980px) { .ol-group ul { columns: 3; } }
+
+/* --- perfil: fotografia / emoji --- */
+.avatar { width: 40px; height: 40px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent, #f5b700); color: #111318; font-weight: 800; font-size: 1rem; overflow: hidden; object-fit: cover; }
+.avatar.emoji { background: #fff7d6; font-size: 1.45rem; line-height: 1; }
+.avatar.sm { width: 30px; height: 30px; font-size: .8rem; }
+.avatar.sm.emoji { font-size: 1.1rem; }
+.avatar.xl { width: 112px; height: 112px; font-size: 2.6rem; }
+.avatar.xl.emoji { font-size: 3.6rem; }
+.topbar .who { display: inline-flex; align-items: center; gap: 8px; }
+.topbar .who .avatar { width: 30px; height: 30px; font-size: .85rem; }
+.topbar .who .avatar.emoji { font-size: 1.15rem; }
+a.who { color: inherit; text-decoration: none; }
+.profile-head { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 6px; margin: 10px 0; }
+.emoji-grid button { font-size: 1.6rem; padding: 6px 0; border-radius: 12px; border: 2px solid transparent; background: #f6f6f4; cursor: pointer; }
+.emoji-grid button.selected { border-color: var(--accent, #f5b700); background: #fff7d6; }
+.list li .avatar { margin-right: 2px; }
+.slot-label { font-size: .78rem; color: var(--muted, #6e727c); margin: 8px 2px 2px; display: block; }

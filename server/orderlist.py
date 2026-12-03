@@ -1,7 +1,8 @@
 """Lista de pedidos para a cozinha: organizada por prato e por empresa.
 
-Quando o prazo de um dia fecha (14h30 do dia útil anterior), a lista é gerada automaticamente,
-guardada em data/pdfs/listas/ e enviada por email às contas que recebem relatórios.
+Quando o prazo de um dia fecha (15h00 do dia útil anterior), a lista é gerada automaticamente,
+impressa de imediato na impressora de rede predefinida, guardada em data/pdfs/listas/
+e enviada por email às contas que recebem relatórios.
 """
 from __future__ import annotations
 
@@ -67,30 +68,41 @@ def send(meal_date: str, automatic: bool = False) -> tuple[str, list[str]]:
     if not settings.configured("reports"):
         return "guardada (email não configurado)", []
     t = data["totals"]
-    lines = "\n".join(f"  {d['count']:>3} x {CATEGORY_LABELS[d['category']]:<6} {d['dish_name']}" for d in data["dishes"])
+    lines = "\n".join(f"  {d['count']:>3} x {CATEGORY_LABELS.get(d['category'], d['category']):<6} {d['dish_name']}"
+                      for d in data["dishes"])
+    counts = "   ".join(f"{CATEGORY_LABELS[c]}: {t[c]}" for c in CATEGORIES)
     comps = "\n".join(f"  {c['company']}: {c['total']}" for c in data["companies"])
     meal = date.fromisoformat(meal_date)
     sent = mailer.send(
         subject=f"[Refeitório] Lista de pedidos — {timeutil.short_date(meal)} ({t['total']} refeições)",
         body=(f"Lista de pedidos para {timeutil.long_date(meal)}"
               f"{' — fechada automaticamente às ' + config.ORDER_DEADLINE_LABEL if automatic else ''}.\n\n"
-              f"Carne: {t['carne']}   Peixe: {t['peixe']}   Vegan: {t['vegan']}   Total: {t['total']}\n\n"
+              f"{counts}   Total: {t['total']}\n\n"
               f"Por prato:\n{lines or '  (sem pedidos)'}\n\nPor empresa:\n{comps or '  —'}\n\n"
               "Segue em anexo a lista completa em PDF.\n— SHOWREEL REFEITORIO"),
         attachments=[(filename, data_pdf)], kind="reports")
     return "enviada", sent
 
 
+def auto_print_enabled() -> bool:
+    """Impressão automática da lista quando o prazo fecha: ligada por omissão (a Administração pode desligar)."""
+    return settings.get_raw().get("auto_print_list", "1") != "0"
+
+
 def auto_print(meal_date: str) -> str:
-    """Se ativado na Administração, imprime a lista na impressora de rede predefinida."""
+    """Imprime de imediato a lista na impressora de rede predefinida. Devolve o texto para o estado da lista."""
     from . import printers
-    if settings.get_raw().get("auto_print_list") != "1":
+    if not auto_print_enabled():
         return ""
     data_pdf, _name, data = pdf(meal_date)
     if data["totals"]["total"] == 0:
         return ""
+    if not printers.list_saved():
+        log.warning("Lista de %s: não há impressora de rede configurada para a impressão automática.", meal_date)
+        return " · sem impressora configurada"
     try:
         p = printers.print_pdf(data_pdf, f"Lista de pedidos {timeutil.short_date(date.fromisoformat(meal_date))}")
+        log.info("Lista de %s impressa em «%s».", meal_date, p["name"])
         return f" · impressa em «{p['name']}»"
     except printers.PrintError as exc:
         log.error("Impressão automática da lista de %s: %s", meal_date, exc)
@@ -108,8 +120,9 @@ def close_due_lists() -> list[str]:
     done = []
     for r in rows:
         meal_date = r["meal_date"]
-        if timeutil.orders_open(date.fromisoformat(meal_date)):
-            continue
+        meal = date.fromisoformat(meal_date)
+        if not timeutil.is_meal_day(meal) or timeutil.now() < timeutil.deadline_for(meal):
+            continue  # ainda aberto (ou dia sem almoços: fim de semana / feriado)
         # reserva o dia antes de enviar, para nunca enviar duas vezes
         with db.session() as conn:
             claimed = conn.execute("UPDATE menus SET list_sent_at = ?, list_status = 'a enviar' "
@@ -117,16 +130,23 @@ def close_due_lists() -> list[str]:
                                    (timeutil.iso_now(), meal_date)).rowcount
         if not claimed:
             continue
+        # 1) imprimir logo — não depende do email
+        try:
+            printed = auto_print(meal_date)
+        except Exception as exc:  # nunca deixar o agendador parar
+            printed = f" · impressão falhou: {exc}"
+            log.exception("Impressão da lista de %s", meal_date)
+        # 2) guardar e enviar por email
         try:
             status, sent = send(meal_date, automatic=True)
             status = f"{status} para {', '.join(sent)}" if sent else status
-            status += auto_print(meal_date)
         except mailer.MailError as exc:
-            status = f"erro: {exc}"
+            status = f"erro no email: {exc}"
             log.error("Lista de %s: %s", meal_date, exc)
-        except Exception as exc:  # nunca deixar o agendador parar
+        except Exception as exc:
             status = f"erro: {exc}"
             log.exception("Lista de %s", meal_date)
+        status += printed
         with db.session() as conn:
             conn.execute("UPDATE menus SET list_status = ? WHERE meal_date = ?", (status[:300], meal_date))
         log.info("Lista de pedidos de %s: %s", meal_date, status)
@@ -135,10 +155,11 @@ def close_due_lists() -> list[str]:
 
 
 async def scheduler() -> None:
-    """Verifica a cada minuto se algum prazo fechou."""
+    """Verifica no início de cada minuto se algum prazo fechou (ex.: às 15:00:01 a lista já sai na impressora)."""
     while True:
         try:
             await asyncio.to_thread(close_due_lists)
         except Exception:
             log.exception("Agendador da lista de pedidos")
-        await asyncio.sleep(60)
+        now = timeutil.now()
+        await asyncio.sleep(max(1.0, 61 - now.second - now.microsecond / 1_000_000))

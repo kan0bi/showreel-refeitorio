@@ -14,7 +14,10 @@ from pydantic import BaseModel
 
 from . import config, db, mailer, pdfs, printers, security, settings, timeutil, verify
 from .app import _session, require_sysadmin
-from .db import CATEGORIES, CATEGORY_LABELS, ROLE_LABELS, ROLES
+from .db import CATEGORIES, CATEGORY_LABELS, CATEGORY_ORDER_SQL, ROLE_LABELS, ROLES
+
+# Contas que só ficam ativas depois de a pessoa confirmar o email
+VERIFIED_ROLES = ("sysadmin", "kitchen")
 
 router = APIRouter()
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -54,6 +57,7 @@ def _clean_user(body: UserIn, creating: bool) -> tuple[str, str]:
 @router.get("/api/sys/users")
 def list_users(role: str = "", _: bool = Depends(require_sysadmin)):
     sql = """SELECT u.id, u.name, u.email, u.role, u.active, u.created_at, u.email_verified, u.company,
+                    u.avatar_emoji AS emoji, (SELECT a.updated_at FROM user_avatars a WHERE a.user_id = u.id) AS avatar_at,
                     (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders
                FROM users u"""
     params: tuple = ()
@@ -94,11 +98,12 @@ def create_user(body: UserIn, request: Request, _: bool = Depends(require_sysadm
             "INSERT INTO users (name, email, password_hash, created_at, role, active, email_verified, company) "
             "VALUES (?,?,?,?,?,?,?,?)",
             (name, email, security.hash_password(body.password or ""), timeutil.iso_now(), body.role,
-             1 if body.active else 0, 0 if body.role == "sysadmin" else 1, body.company)).lastrowid
-    if body.role == "sysadmin":
+             1 if body.active else 0, 0 if body.role in VERIFIED_ROLES else 1, body.company)).lastrowid
+    if body.role in VERIFIED_ROLES:
         result = _send_confirmation(request, user_id)
+        kind = "de Administração" if body.role == "sysadmin" else "da cozinha"
         return {"ok": True, **result,
-                "message": f"Credenciais de Administração criadas para {name}. " + result["message"]}
+                "message": f"Conta {kind} criada para {name}. " + result["message"]}
     return {"ok": True, "message": f"Conta de {ROLE_LABELS[body.role].lower()} criada para {name}."}
 
 
@@ -121,11 +126,11 @@ def update_user(user_id: int, body: UserIn, request: Request, _: bool = Depends(
         if body.password:
             conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
                          (security.hash_password(body.password), user_id))
-        if body.role != "sysadmin":
+        if body.role not in VERIFIED_ROLES:
             conn.execute("UPDATE users SET email_verified = 1, verify_token = '' WHERE id = ?", (user_id,))
     msg = "Conta atualizada." + (" Palavra-passe alterada." if body.password else "")
-    # Nova conta de Administração, ou email alterado: tem de ser (re)confirmado por email
-    if body.role == "sysadmin" and (current["role"] != "sysadmin" or current["email"] != email):
+    # Passou a ser conta de Administração/cozinha, ou mudou de email: tem de ser (re)confirmada por email
+    if body.role in VERIFIED_ROLES and (current["role"] != body.role or current["email"] != email):
         result = _send_confirmation(request, user_id)
         return {"ok": True, **result, "message": msg + " " + result["message"]}
     return {"ok": True, "message": msg}
@@ -134,8 +139,8 @@ def update_user(user_id: int, body: UserIn, request: Request, _: bool = Depends(
 @router.post("/api/sys/users/{user_id}/resend")
 def resend_user_confirmation(user_id: int, request: Request, _: bool = Depends(require_sysadmin)):
     with db.session() as conn:
-        user = conn.execute("SELECT id FROM users WHERE id = ? AND role = 'sysadmin' AND email_verified = 0",
-                            (user_id,)).fetchone()
+        user = conn.execute("SELECT id FROM users WHERE id = ? AND role IN ('sysadmin','kitchen') "
+                            "AND email_verified = 0", (user_id,)).fetchone()
     if not user:
         raise HTTPException(404, "Esta conta não está por confirmar.")
     try:
@@ -300,7 +305,7 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         sql += " AND o.confirmed_at IS NOT NULL"
     elif status == "por_confirmar":
         sql += " AND o.confirmed_at IS NULL"
-    sql += (" ORDER BY o.meal_date, CASE o.category WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 ELSE 2 END,"
+    sql += (" ORDER BY o.meal_date, " + CATEGORY_ORDER_SQL.format(col="o.category") + ","
             " u.name COLLATE NOCASE")
     with db.session() as conn:
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
@@ -340,7 +345,8 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         "rows": rows,
         "per_day": list(per_day.values()),
         "per_dish": [{"category": c, "dish_name": n, "count": k}
-                     for (c, n), k in sorted(per_dish.items(), key=lambda x: (CATEGORIES.index(x[0][0]), -x[1]))],
+                     for (c, n), k in sorted(per_dish.items(), key=lambda x: (
+                         CATEGORIES.index(x[0][0]) if x[0][0] in CATEGORIES else 99, -x[1]))],
         "per_company": sorted(per_company.values(), key=lambda c: (
             config.COMPANIES.index(c["company"]) if c["company"] in config.COMPANIES else 99, c["company"])),
         "totals": {**totals, "total": len(rows), "confirmed": confirmed},
@@ -381,7 +387,8 @@ def _csv_bytes(data: dict) -> bytes:
     w.writerow(["Data", "Dia", "Nome", "Empresa", "Email", "Categoria", "Prato", "Registo", "Presença confirmada"])
     for r in data["rows"]:
         w.writerow([timeutil.short_date(date.fromisoformat(r["meal_date"])), r["long_date"].split(",")[0],
-                    r["user_name"], r["company"], r["user_email"], CATEGORY_LABELS[r["category"]], r["dish_name"],
+                    r["user_name"], r["company"], r["user_email"], CATEGORY_LABELS.get(r["category"], r["category"]),
+                    r["dish_name"],
                     timeutil.fmt_datetime(r["updated_at"]), timeutil.fmt_datetime(r["confirmed_at"]) or "não"])
     return ("﻿" + buf.getvalue()).encode("utf-8")  # BOM para o Excel abrir os acentos corretamente
 
@@ -403,8 +410,9 @@ def meals_email(request: Request, _: bool = Depends(require_sysadmin)):
     try:
         sent = mailer.send(
             subject=f"[Refeitório] Lista de refeições — {data['label']}",
-            body=(f"Lista de refeições: {data['label']}\n\nCarne: {t['carne']}\nPeixe: {t['peixe']}\n"
-                  f"Vegan: {t['vegan']}\nTotal: {t['total']} (confirmadas: {t['confirmed']})\n\n"
+            body=(f"Lista de refeições: {data['label']}\n\n"
+                  + "".join(f"{CATEGORY_LABELS[c]}: {t[c]}\n" for c in CATEGORIES)
+                  + f"Total: {t['total']} (confirmadas: {t['confirmed']})\n\n"
                   "Seguem em anexo o PDF e a folha de cálculo (CSV).\n— SHOWREEL REFEITORIO"),
             attachments=[(name + ".pdf", pdf), (name + ".csv", _csv_bytes(data))], kind="reports")
     except mailer.MailError as exc:
@@ -426,19 +434,22 @@ def print_list(request: Request):
     t = data["totals"]
     day_rows = "".join(
         f"<tr><td>{timeutil.short_date(date.fromisoformat(d['meal_date']))}</td>"
-        f"<td>{d['carne']}</td><td>{d['peixe']}</td><td>{d['vegan']}</td><td><b>{d['total']}</b></td>"
+        + "".join(f"<td>{d[c]}</td>" for c in CATEGORIES) + f"<td><b>{d['total']}</b></td>"
         f"<td>{d['confirmed']}</td></tr>" for d in data["per_day"]) or \
-        "<tr><td colspan='6' class='empty'>Sem refeições no período.</td></tr>"
+        f"<tr><td colspan='{len(CATEGORIES) + 3}' class='empty'>Sem refeições no período.</td></tr>"
     detail = "".join(
         f"<tr><td>{timeutil.short_date(date.fromisoformat(r['meal_date']))}</td><td>{e(r['user_name'])}</td><td>{e(r['company'] or '—')}</td>"
-        f"<td><span class='cat {r['category']}'>{CATEGORY_LABELS[r['category']]}</span></td>"
+        f"<td><span class='cat {r['category']}'>{CATEGORY_LABELS.get(r['category'], r['category'])}</span></td>"
         f"<td>{e(r['dish_name'])}</td><td>{'✓ ' + timeutil.fmt_time(r['confirmed_at']) if r['confirmed_at'] else '—'}</td></tr>"
         for r in data["rows"]) or "<tr><td colspan='6' class='empty'>Sem refeições no período.</td></tr>"
-    dishes = "".join(f"<li><span class='cat {d['category']}'>{CATEGORY_LABELS[d['category']]}</span> "
+    dishes = "".join(f"<li><span class='cat {d['category']}'>{CATEGORY_LABELS.get(d['category'], d['category'])}</span> "
                      f"{d['count']} × {e(d['dish_name'])}</li>" for d in data["per_dish"]) or "<li>—</li>"
-    companies = "".join(f"<tr><td>{e(c['company'])}</td><td>{c['carne']}</td><td>{c['peixe']}</td><td>{c['vegan']}</td>"
-                        f"<td><b>{c['total']}</b></td></tr>" for c in data["per_company"]) \
-        or "<tr><td colspan='5' class='empty'>—</td></tr>"
+    companies = "".join(f"<tr><td>{e(c['company'])}</td>" + "".join(f"<td>{c[k]}</td>" for k in CATEGORIES)
+                        + f"<td><b>{c['total']}</b></td></tr>" for c in data["per_company"]) \
+        or f"<tr><td colspan='{len(CATEGORIES) + 2}' class='empty'>—</td></tr>"
+    cat_th = "".join(f"<th>{CATEGORY_LABELS[c]}</th>" for c in CATEGORIES)
+    boxes = ("".join(f"<div class='box {c}'><span>{CATEGORY_LABELS[c]}</span><b>{t[c]}</b></div>" for c in CATEGORIES)
+             + f"<div class='box total'><span>Total</span><b>{t['total']}</b></div>")
     qs = urlencode({k: v for k, v in request.query_params.items()})
     page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -449,15 +460,13 @@ def print_list(request: Request):
 <main class="sheet">
 <header class="brand"><div><strong>SHOWREEL</strong> <span>REFEITORIO</span></div><small>Lista de refeições</small></header>
 <h1>Lista de refeições</h1><p class="date">{e(data['label'])}</p>
-<section class="totals">
-<div class="box carne"><span>Carne</span><b>{t['carne']}</b></div><div class="box peixe"><span>Peixe</span><b>{t['peixe']}</b></div>
-<div class="box vegan"><span>Vegan</span><b>{t['vegan']}</b></div><div class="box total"><span>Total</span><b>{t['total']}</b></div></section>
+<section class="totals">{boxes}</section>
 <h2>Resumo por dia</h2>
-<table><thead><tr><th>Data</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th><th>Confirmadas</th></tr></thead>
+<table><thead><tr><th>Data</th>{cat_th}<th>Total</th><th>Confirmadas</th></tr></thead>
 <tbody>{day_rows}</tbody></table>
 <h2>Totais por prato</h2><ul class="dishlist">{dishes}</ul>
 <h2>Por empresa</h2>
-<table><thead><tr><th>Empresa</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th></tr></thead><tbody>{companies}</tbody></table>
+<table><thead><tr><th>Empresa</th>{cat_th}<th>Total</th></tr></thead><tbody>{companies}</tbody></table>
 <h2>Detalhe</h2>
 <table><thead><tr><th>Data</th><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
 <tbody>{detail}</tbody></table>
@@ -500,7 +509,7 @@ hr { border: 0; border-top: 1px dashed #000; }
     else:
         swatches = "".join(f"<div style='background:{c}'>{n}</div>" for n, c in (
             ("Ciano", "#00a3e0"), ("Magenta", "#e6007e"), ("Amarelo", "#ffed00"), ("Preto", "#000"),
-            ("Carne", "#c0392b"), ("Peixe", "#1f6fb2"), ("Vegan", "#2e8b57"), ("Marca", "#f5b700")))
+            ("Carne", "#c0392b"), ("Peixe", "#1f6fb2"), ("Vegan", "#2e8b57"), ("Dieta", "#8e44ad")))
         greys = "".join(f"<div style='background:rgb({v},{v},{v})'></div>" for v in range(0, 256, 32))
         sizes = "".join(f"<p style='font-size:{s}pt;margin:2px 0'>{s} pt — Almoço de bacalhau à Brás</p>" for s in (8, 10, 12, 16, 24))
         body = f"""<main class="sheet test">
@@ -554,11 +563,12 @@ class ScanIn(BaseModel):
 
 
 class PrintSettingsIn(BaseModel):
-    auto_print_list: bool = False
+    auto_print_list: bool = True
 
 
 def _auto_print_enabled() -> bool:
-    return settings.get_raw().get("auto_print_list") == "1"
+    from . import orderlist
+    return orderlist.auto_print_enabled()
 
 
 @router.get("/api/sys/printers")
@@ -617,3 +627,71 @@ def test_printer(printer_id: int, _: bool = Depends(require_sysadmin)):
     except printers.PrintError as exc:
         raise HTTPException(502, str(exc))
     return {"ok": True, "message": f"Página de teste enviada para «{p['name']}»."}
+
+# =========================================================================== feriados (dias sem almoços)
+
+class HolidayIn(BaseModel):
+    date: str               # AAAA-MM-DD
+    name: str = ""
+    yearly: bool = False    # repete todos os anos (ex.: feriado municipal)
+
+
+class HolidaySettingsIn(BaseModel):
+    carnaval: bool = False
+
+
+def _extra_holidays() -> list[dict]:
+    import json
+    try:
+        items = json.loads(settings.get_raw().get("extra_holidays") or "[]")
+        return [i for i in items if isinstance(i, dict) and i.get("date")]
+    except ValueError:
+        return []
+
+
+def _save_extra_holidays(items: list[dict]) -> None:
+    import json
+    settings.save({"extra_holidays": json.dumps(items, ensure_ascii=False)})
+    timeutil.invalidate_holidays()
+
+
+@router.get("/api/sys/holidays")
+def list_holidays(ano: int = 0, _: bool = Depends(require_sysadmin)):
+    year = ano or timeutil.today().year
+    national = timeutil.national_holidays(year)
+    all_days = timeutil.holidays(year)
+    return {
+        "year": year,
+        "carnaval": settings.get_raw().get("holiday_carnaval") == "1",
+        "extra": _extra_holidays(),
+        "days": [{"date": d.isoformat(), "name": n, "weekday": timeutil.WEEKDAYS[d.weekday()],
+                  "national": d in national} for d, n in sorted(all_days.items())],
+    }
+
+
+@router.post("/api/sys/holidays")
+def add_holiday(body: HolidayIn, _: bool = Depends(require_sysadmin)):
+    try:
+        d = date.fromisoformat(body.date)
+    except ValueError:
+        raise HTTPException(400, "Data inválida.")
+    key = d.strftime("%m-%d") if body.yearly else d.isoformat()
+    items = [i for i in _extra_holidays() if i["date"] != key]
+    items.append({"date": key, "name": " ".join(body.name.split())[:60] or "Feriado"})
+    items.sort(key=lambda i: i["date"])
+    _save_extra_holidays(items)
+    return {"ok": True, "message": f"Feriado acrescentado: {timeutil.short_date(d)}"
+                                   f"{' (todos os anos)' if body.yearly else ''}. Não há almoços nesse dia."}
+
+
+@router.delete("/api/sys/holidays/{key}")
+def delete_holiday(key: str, _: bool = Depends(require_sysadmin)):
+    _save_extra_holidays([i for i in _extra_holidays() if i["date"] != key])
+    return {"ok": True, "message": "Feriado removido."}
+
+
+@router.put("/api/sys/holidays/settings")
+def holiday_settings(body: HolidaySettingsIn, _: bool = Depends(require_sysadmin)):
+    settings.save({"holiday_carnaval": "1" if body.carnaval else "0"})
+    timeutil.invalidate_holidays()
+    return {"ok": True, "message": "Terça-feira de Carnaval: " + ("sem almoços." if body.carnaval else "com almoços.")}

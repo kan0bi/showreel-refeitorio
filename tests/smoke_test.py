@@ -1,7 +1,9 @@
 """Teste de ponta a ponta (sem internet): python tests/smoke_test.py
 
 Arranca a app com uma base de dados temporária e um servidor SMTP falso, e percorre o fluxo completo:
-registo -> ementa -> pedido (PDF por email) -> prazo das 18h00 -> check-in -> relatório final.
+registo -> ementa -> pedido (PDF por email) -> prazo das 15h00 -> check-in -> relatório final,
+dias sem almoços (fins de semana e feriados), contas da cozinha confirmadas por email, administradores a pedir
+refeições, fotografia/emoji de perfil e impressão automática da lista quando os pedidos fecham.
 """
 from __future__ import annotations
 
@@ -164,19 +166,47 @@ def main():
             time.sleep(0.1)
 
     today = timeutil.today()
-    tomorrow = (today + timedelta(days=1)).isoformat()
-    later = (today + timedelta(days=7)).isoformat()  # sempre com pedidos abertos
-    menu = {"notes": "Sopa incluída", "dishes": {
-        "carne": [{"name": "Bife grelhado"}], "peixe": [{"name": "Bacalhau à Brás"}], "vegan": [{"name": "Caril de grão"}]}}
+    tomorrow = timeutil.next_meal_day(today).isoformat()          # próximo dia com almoço
+    later = timeutil.next_meal_day(today + timedelta(days=6)).isoformat()  # sempre com pedidos abertos
+    menu = {"notes": "Sopa incluída 🍲", "dishes": {
+        "carne": [{"name": "Bife grelhado"}, {"name": "Frango assado"}], "peixe": [{"name": "Bacalhau à Brás"}],
+        "vegan": [{"name": "Caril de grão"}], "dieta": [{"name": "Pescada cozida 🥦"}]}}
 
     print("Cozinha")
     k = Client(base)
     check(k.call("POST", "/api/auth/admin-login", {"username": "cozinha", "password": "errada"})[0] == 401, "password errada é recusada")
     check(k.call("POST", "/api/auth/admin-login", {"username": "cozinha", "password": "segredo"})[0] == 200, "login da cozinha")
-    bad = {"notes": "", "dishes": {"carne": [{"name": "X"}], "peixe": [], "vegan": [{"name": "Y"}]}}
-    check(k.call("PUT", f"/api/admin/menus/{later}", bad)[0] == 400, "ementa sem Peixe é recusada (3 categorias obrigatórias)")
-    for d in (today.isoformat(), tomorrow, later):
-        check(k.call("PUT", f"/api/admin/menus/{d}", menu)[0] == 200, f"ementa publicada para {d}")
+    bad = {"notes": "", "dishes": {"carne": [{"name": "X"}], "peixe": [], "vegan": [{"name": "Y"}], "dieta": [{"name": "Z"}]}}
+    check(k.call("PUT", f"/api/admin/menus/{later}", bad)[0] == 400, "ementa sem Peixe é recusada (categorias obrigatórias)")
+    no_diet = {"notes": "", "dishes": {**menu["dishes"], "dieta": []}}
+    check(k.call("PUT", f"/api/admin/menus/{later}", no_diet)[0] == 400, "ementa sem prato de Dieta é recusada")
+    three_meat = {"notes": "", "dishes": {**menu["dishes"], "carne": [{"name": "A"}, {"name": "B"}, {"name": "C"}]}}
+    s, r = k.call("PUT", f"/api/admin/menus/{later}", three_meat)
+    check(s == 400 and "no máximo 2" in r["detail"], "no máximo 2 pratos de carne")
+    two_fish = {"notes": "", "dishes": {**menu["dishes"], "peixe": [{"name": "A"}, {"name": "B"}]}}
+    check(k.call("PUT", f"/api/admin/menus/{later}", two_fish)[0] == 400, "no máximo 1 prato de peixe")
+    from datetime import date as _date
+    saturday = today + timedelta(days=(5 - today.weekday()) % 7 or 7)
+    s, r = k.call("PUT", f"/api/admin/menus/{saturday.isoformat()}", menu)
+    check(s == 400 and "sábado" in r["detail"], "não há ementas ao sábado")
+    check(k.call("PUT", f"/api/admin/menus/{(saturday + timedelta(days=1)).isoformat()}", menu)[0] == 400, "não há ementas ao domingo")
+    xmas = _date(today.year if today < _date(today.year, 12, 25) else today.year + 1, 12, 25)
+    s, r = k.call("PUT", f"/api/admin/menus/{xmas.isoformat()}", menu)
+    check(s == 400 and "feriado" in r["detail"] and "Natal" in r["detail"], "não há ementas nos feriados (Natal)")
+    s, r = k.call("GET", f"/api/admin/menus/{xmas.isoformat()}")
+    check(r["meal_day"] is False and r["next_meal_day"] > xmas.isoformat(), "editor indica o próximo dia com almoço")
+    from server import db as _db
+    if timeutil.is_meal_day(today):
+        check(k.call("PUT", f"/api/admin/menus/{today.isoformat()}", menu)[0] == 200, f"ementa publicada para {today}")
+    else:  # hoje é fim de semana/feriado: a ementa de hoje é criada diretamente, só para o teste
+        with _db.session() as conn:
+            mid = conn.execute("INSERT INTO menus (meal_date, created_at, updated_at) VALUES (?,?,?)",
+                               (today.isoformat(), timeutil.iso_now(), timeutil.iso_now())).lastrowid
+            for cat, items in menu["dishes"].items():
+                for pos, d in enumerate(items):
+                    conn.execute("INSERT INTO dishes (menu_id, category, name, position) VALUES (?,?,?,?)", (mid, cat, d["name"], pos))
+    for d in (tomorrow, later):
+        check(k.call("PUT", f"/api/admin/menus/{d}", menu)[0] == 200, f"ementa publicada para {d} (2 carne, peixe, vegan, dieta)")
 
     print("Colaborador")
     u = Client(base)
@@ -188,6 +218,8 @@ def main():
     check(u.call("POST", "/api/auth/register", {"name": "Ana", "email": "ANA@exemplo.pt", "password": "123456", "company": "Showreel"})[0] == 409, "email duplicado é recusado")
     s, ov = u.call("GET", "/api/me/overview")
     check(s == 200 and len(ov["upcoming"]) == 2, "vê as ementas dos próximos dias")
+    check(len(ov["upcoming"][0]["menu"]["dishes"]["carne"]) == 2 and len(ov["upcoming"][0]["menu"]["dishes"]["dieta"]) == 1,
+          "a ementa tem 2 pratos de carne e 1 de dieta")
     later_menu = next(x for x in ov["upcoming"] if x["meal_date"] == later)
     check(later_menu["open"], "ementa de depois de amanhã está aberta")
     dish = later_menu["menu"]["dishes"]["peixe"][0]["id"]
@@ -206,12 +238,32 @@ def main():
     s, r = u.call("PUT", f"/api/orders/{tomorrow}", {"dish_id": tomorrow_menu["menu"]["dishes"]["carne"][0]["id"]})
     tomorrow_accepted = timeutil.orders_open(today + timedelta(days=1))
     if tomorrow_accepted:
-        check(s == 200, "antes das 14h30 o pedido para amanhã é aceite")
+        check(s == 200, "antes das 15h00 o pedido para o próximo dia é aceite")
     else:
-        check(s == 403 and "14h30" in r["detail"], "depois das 14h30 o pedido para amanhã é bloqueado com mensagem")
+        check(s == 403 and "15h00" in r["detail"], "depois das 15h00 o pedido para o próximo dia é bloqueado com mensagem")
+    s, r = u.call("PUT", f"/api/orders/{later}", {"dish_id": later_menu["menu"]["dishes"]["dieta"][0]["id"]})
+    check(s == 200 and r["order"]["category"] == "dieta", "pedido de prato de dieta")
+    u.call("PUT", f"/api/orders/{later}", {"dish_id": dish})  # volta ao peixe
+
+    print("Perfil: fotografia e emoji")
+    import base64 as _b64
+    png = _b64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==")
+    s, r = u.call("PUT", "/api/me/avatar", {"image": "data:image/png;base64," + _b64.b64encode(png).decode()})
+    check(s == 200 and r["avatar_at"], "colaborador guarda uma fotografia de perfil")
+    check(u.call("PUT", "/api/me/avatar", {"image": "data:image/png;base64," + _b64.b64encode(b"<script>").decode()})[0] == 400,
+          "ficheiro que não é imagem é recusado")
+    me = u.call("GET", "/api/session")[1]["user"]
+    s, img = u.call("GET", f"/avatar/{me['id']}")
+    check(s == 200 and img == png, "a fotografia é servida a quem tem sessão")
+    check(Client(base).call("GET", f"/avatar/{me['id']}")[0] == 401, "sem sessão não se vê a fotografia")
+    check(u.call("PUT", "/api/me/emoji", {"emoji": "👩‍🍳"})[0] == 200 and u.call("GET", "/api/session")[1]["user"]["emoji"] == "👩‍🍳",
+          "colaborador escolhe um emoji")
+    check(u.call("PUT", "/api/me/emoji", {"emoji": "<b>x"})[0] == 400, "texto que não é emoji é recusado")
 
     # Reserva para hoje (inserida diretamente, porque o prazo de hoje já passou)
     from server import db
+    with db.session() as conn:
+        conn.execute("UPDATE users SET name = 'Ana Teste 🎬' WHERE email = 'ana@exemplo.pt'")  # emojis no nome não estragam os PDFs
     with db.session() as conn:
         dish_today = db.menu_with_dishes(conn, today.isoformat())["dishes"]["vegan"][0]
         uid = conn.execute("SELECT id FROM users WHERE email='ana@exemplo.pt'").fetchone()[0]
@@ -229,12 +281,19 @@ def main():
     s, pdf = k.call("GET", f"/api/admin/report/{today.isoformat()}/pdf")
     check(s == 200 and pdf.startswith(b"%PDF"), "PDF final de confirmações")
     s, html = k.call("GET", f"/cozinha/imprimir?data={today.isoformat()}")
-    check(s == 200 and b"window.print" in html and b"Ana Teste" in html, "página de impressão A4")
+    check(s == 200 and b"window.print" in html and b"Ana Teste" in html and b"Dieta" in html, "página de impressão A4 (com Dieta)")
+    check(d["orders"][0]["emoji"] == "👩‍🍳" and d["orders"][0]["avatar_at"], "lista da cozinha mostra fotografia/emoji")
     before = len(RECEIVED)
     s, r = k.call("POST", f"/api/admin/report/{today.isoformat()}/email")
     check(s == 200 and len(RECEIVED) == before + 1, "PDF final enviado por email")
     check(u.call("GET", "/api/admin/day/" + today.isoformat())[0] == 401, "colaborador não acede ao painel da cozinha")
     check(k.call("DELETE", f"/api/admin/menus/{later}")[0] == 409, "não apaga ementa com reservas")
+
+    import re as _re0
+
+    def _last_token(address):
+        msg = next(m for m in reversed(RECEIVED) if m["To"] == address)
+        return _re0.search(r"/confirmar-email\?token=([\w-]+)", msg.get_payload(decode=True).decode("utf-8")).group(1)
 
     print("Administração")
     a = Client(base)
@@ -242,12 +301,21 @@ def main():
     check(a.call("POST", "/api/auth/sysadmin-login", {"username": "administrador", "password": "mestre"})[0] == 200, "login de administrador")
     check(k.call("GET", "/api/sys/users")[0] == 401, "cozinha não acede à Administração")
     check(a.call("GET", f"/api/admin/day/{today.isoformat()}")[0] == 200, "administrador também abre o painel da cozinha")
+    before = len(RECEIVED)
     s, r = a.call("POST", "/api/sys/users", {"name": "Rui Chefe", "email": "rui@exemplo.pt", "password": "cozinha1", "role": "kitchen"})
-    check(s == 200, "cria conta de cozinha")
+    check(s == 200 and len(RECEIVED) == before + 1 and RECEIVED[-1]["To"] == "rui@exemplo.pt"
+          and "cozinha" in RECEIVED[-1]["Subject"], "cria conta de cozinha e envia email de confirmação")
     s, r = a.call("POST", "/api/sys/users", {"name": "Bruno Novo", "email": "bruno@exemplo.pt", "password": "123456", "role": "user", "company": "Nova Imagem"})
     check(s == 200, "cria conta de colaborador")
     k2 = Client(base)
-    check(k2.call("POST", "/api/auth/admin-login", {"username": "rui@exemplo.pt", "password": "cozinha1"})[0] == 200, "conta de cozinha entra no painel da cozinha")
+    s, r = k2.call("POST", "/api/auth/admin-login", {"username": "rui@exemplo.pt", "password": "cozinha1"})
+    check(s == 403 and r.get("unverified"), "conta de cozinha não entra antes de confirmar o email")
+    old_tok = _last_token("rui@exemplo.pt")
+    check(k2.call("POST", "/api/auth/resend-confirmation", {"email": "rui@exemplo.pt"})[0] == 200 and _last_token("rui@exemplo.pt") != old_tok,
+          "conta de cozinha pede novo email de confirmação")
+    s, page = k2.call("GET", f"/confirmar-email?token={_last_token('rui@exemplo.pt')}")
+    check(s == 200 and b"#/cozinha" in page, "link do email confirma a conta da cozinha")
+    check(k2.call("POST", "/api/auth/admin-login", {"username": "rui@exemplo.pt", "password": "cozinha1"})[0] == 200, "conta de cozinha confirmada entra no painel da cozinha")
     check(k2.call("GET", f"/api/admin/day/{today.isoformat()}")[0] == 200, "conta de cozinha vê os confirmados")
     check(Client(base).call("POST", "/api/auth/login", {"email": "rui@exemplo.pt", "password": "cozinha1"})[0] == 403, "conta de cozinha não entra como colaborador")
     users = a.call("GET", "/api/sys/users")[1]["users"]
@@ -290,14 +358,19 @@ def main():
     check(s == 200 and b"80mm" in page, "teste de talão 80 mm")
     s, tp = a.call("GET", "/api/sys/printer-test.pdf")
     check(s == 200 and tp.startswith(b"%PDF"), "PDF de teste de impressora")
-    print("Prazo 14h30 em dias úteis, empresa e lista de pedidos da cozinha")
+    print("Prazo 15h00 em dias úteis (sem feriados), empresa e lista de pedidos da cozinha")
     from datetime import date as _d
     from server import config as _cfg, orderlist
     dl = timeutil.deadline_for(_d(2026, 12, 7))  # segunda-feira
-    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-04 14:30", "almoço de segunda fecha na sexta às 14h30")
-    dl = timeutil.deadline_for(_d(2026, 12, 9))  # quarta-feira
-    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-08 14:30", "almoço de quarta fecha na terça às 14h30")
-    check(Client(base).call("GET", "/api/session")[1]["deadline_label"] == "14h30", "a app mostra o prazo das 14h30")
+    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-04 15:00", "almoço de segunda fecha na sexta às 15h00")
+    dl = timeutil.deadline_for(_d(2026, 12, 10))  # quinta-feira
+    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-09 15:00", "almoço de quinta fecha na quarta às 15h00")
+    dl = timeutil.deadline_for(_d(2026, 12, 9))  # quarta-feira; terça 8/12 é feriado
+    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-07 15:00", "almoço depois de feriado fecha no dia útil antes do feriado")
+    check(timeutil.holiday_name(_d(2026, 4, 3)) == "Sexta-feira Santa" and timeutil.holiday_name(_d(2026, 6, 4)) == "Corpo de Deus",
+          "feriados móveis calculados (Sexta-feira Santa, Corpo de Deus)")
+    check(not timeutil.orders_open(_d(2030, 12, 25)), "nunca se pode pedir para um feriado")
+    check(Client(base).call("GET", "/api/session")[1]["deadline_label"] == "15h00", "a app mostra o prazo das 15h00")
     first_order_mail = next(m for m in RECEIVED if any((p.get_filename() or "").startswith("pedido-") for p in m.walk()))
     check("Empresa: Light Film" in first_order_mail.get_payload()[0].get_payload(decode=True).decode("utf-8"), "email do pedido indica a empresa")
     s, ol = k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")
@@ -314,6 +387,8 @@ def main():
     check(today.isoformat() in done and later not in done, "no fim do prazo a lista fecha sozinha (só dias já fechados)")
     sent_lists = [m for m in RECEIVED[before:] if any((p.get_filename() or "").startswith("lista-pedidos-") for p in m.walk())]
     check(len(sent_lists) == 1 and "gestao@exemplo.pt" in sent_lists[0]["To"], "lista enviada automaticamente por email à cozinha")
+    check("sem impressora configurada" in k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")[1]["list_status"],
+          "sem impressora configurada, o estado da lista avisa")
     check(orderlist.close_due_lists() == [], "a lista automática é enviada uma só vez")
     check(k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")[1]["list_sent_at"] != "", "painel mostra quando a lista foi enviada")
     with open(Path(work) / "lista-pedidos.pdf", "wb") as f:
@@ -342,11 +417,34 @@ def main():
     s, r = k.call("POST", "/api/admin/print", {"doc": "confirmados", "date": today.isoformat(), "printer_id": raw_id})
     time.sleep(0.3)
     check(s == 200 and PRINTED[-1][0] == "raw", "cozinha escolhe outra impressora")
-    check(a.call("PUT", "/api/sys/printers/settings", {"auto_print_list": True})[0] == 200, "ativa a impressão automática da lista")
-    n_before = len(PRINTED)
-    status = orderlist.auto_print(today.isoformat())
+    check(a.call("GET", "/api/sys/printers")[1]["auto_print_list"] is True, "impressão automática da lista ligada por omissão")
+    # simula o fecho dos pedidos às 15h00: a lista sai logo na impressora predefinida (e segue por email)
+    with db.session() as conn:
+        conn.execute("UPDATE menus SET list_sent_at = '', list_status = '' WHERE meal_date = ?", (today.isoformat(),))
+    n_before, mails_before = len(PRINTED), len(RECEIVED)
+    done = orderlist.close_due_lists() if timeutil.is_meal_day(today) else [today.isoformat()]
+    if not timeutil.is_meal_day(today):
+        orderlist.auto_print(today.isoformat())
     time.sleep(0.3)
-    check("impressa" in status and len(PRINTED) == n_before + 1, "lista impressa automaticamente quando o prazo fecha")
+    check(today.isoformat() in done and len(PRINTED) == n_before + 1 and PRINTED[-1][0] == "ipp",
+          "quando os pedidos fecham, a lista é impressa de imediato na impressora predefinida")
+    if timeutil.is_meal_day(today):
+        check("impressa" in k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")[1]["list_status"]
+              and len(RECEIVED) > mails_before, "e também é enviada por email; o estado indica a impressão")
+    check(a.call("PUT", "/api/sys/printers/settings", {"auto_print_list": False})[0] == 200
+          and orderlist.auto_print(today.isoformat()) == "", "a Administração pode desligar a impressão automática")
+    a.call("PUT", "/api/sys/printers/settings", {"auto_print_list": True})
+
+    print("Feriados acrescentados pela Administração")
+    extra = timeutil.next_meal_day(_d.fromisoformat(later))
+    check(k.call("PUT", f"/api/admin/menus/{extra.isoformat()}", menu)[0] == 200, "dia útil normal aceita ementa")
+    check(a.call("POST", "/api/sys/holidays", {"date": extra.isoformat(), "name": "Feriado municipal"})[0] == 200, "acrescenta feriado municipal")
+    s, r = k.call("PUT", f"/api/admin/menus/{extra.isoformat()}", menu)
+    check(s == 400 and "Feriado municipal" in r["detail"], "no feriado acrescentado já não há ementas")
+    hol = a.call("GET", f"/api/sys/holidays?ano={extra.year}")[1]
+    check(any(x["date"] == extra.isoformat() and not x["national"] for x in hol["days"]), "lista de feriados mostra o acrescentado")
+    check(a.call("DELETE", f"/api/sys/holidays/{extra.isoformat()}")[0] == 200 and timeutil.is_meal_day(extra), "remove o feriado")
+    check(k.call("GET", "/api/sys/holidays")[0] == 401, "só a Administração gere feriados")
 
     print("Credenciais de Administração confirmadas por email")
     import re as _re
@@ -388,7 +486,33 @@ def main():
     check(Client(base).call("POST", "/api/auth/sysadmin-login", {"username": "paulo@exemplo.pt", "password": "segura123"})[0] == 403, "conta nova fica bloqueada até confirmar")
     check(Client(base).call("GET", f"/confirmar-email?token={last_link('paulo@exemplo.pt')}")[0] == 200, "conta nova confirmada")
     check(Client(base).call("POST", "/api/auth/sysadmin-login", {"username": "paulo@exemplo.pt", "password": "segura123"})[0] == 200, "conta nova entra")
-    check(Client(base).call("POST", "/api/auth/login", {"email": "paulo@exemplo.pt", "password": "segura123"})[0] == 403, "conta de Administração não entra como colaborador")
+    print("Administradores também fazem pedidos e confirmam refeições")
+    p = Client(base)
+    s, r = p.call("POST", "/api/auth/login", {"email": "paulo@exemplo.pt", "password": "segura123"})
+    check(s == 200 and r["role"] == "sysadmin", "administrador entra no ecrã inicial com as mesmas credenciais")
+    sess = p.call("GET", "/api/session")[1]
+    check(sess["role"] == "sysadmin" and sess["can_order"] is True, "sessão de administrador pode pedir refeições")
+    check(p.call("GET", "/api/sys/users")[0] == 200, "e continua a ter acesso à Administração")
+    s, ov = p.call("GET", "/api/me/overview")
+    check(s == 200, "administrador vê as ementas")
+    lm = next(x for x in ov["upcoming"] if x["meal_date"] == later)
+    s, r = p.call("PUT", f"/api/orders/{later}", {"dish_id": lm["menu"]["dishes"]["carne"][1]["id"]})
+    check(s == 200 and r["order"]["dish_name"] == "Frango assado", "administrador faz um pedido")
+    with db.session() as conn:
+        pid = conn.execute("SELECT id FROM users WHERE email='paulo@exemplo.pt'").fetchone()[0]
+        dtoday = db.menu_with_dishes(conn, today.isoformat())["dishes"]["dieta"][0]
+        conn.execute("INSERT INTO orders (user_id, meal_date, dish_id, category, dish_name, created_at, updated_at) "
+                     "VALUES (?,?,?,?,?,?,?)", (pid, today.isoformat(), dtoday["id"], "dieta", dtoday["name"], timeutil.iso_now(), timeutil.iso_now()))
+    s, r = p.call("POST", "/api/checkin")
+    check(s == 200 and r["order"]["confirmed_at"], "administrador confirma o seu almoço")
+    s, d = k.call("GET", f"/api/admin/day/{today.isoformat()}")
+    check(d["confirmed_totals"]["dieta"] == 1, "a cozinha vê a confirmação do administrador (Dieta)")
+    check(Client(base).call("GET", "/api/me/overview")[0] == 401, "sem sessão continua sem acesso")
+    with db.session() as conn:
+        conn.execute("UPDATE users SET active = 0 WHERE id = ?", (pid,))
+    check(p.call("GET", "/api/me/overview")[0] == 401, "administrador desativado deixa de poder pedir")
+    with db.session() as conn:
+        conn.execute("UPDATE users SET active = 1 WHERE id = ?", (pid,))
     # recuperação (python main.py --repor-admin): credenciais iniciais novas, válidas até confirmar outra conta
     ruser, rpass = verify.reset_initial()
     check((Path(work) / "credenciais-iniciais.txt").exists(), "recuperação grava as credenciais iniciais num ficheiro")

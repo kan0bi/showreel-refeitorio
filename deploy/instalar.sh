@@ -8,6 +8,8 @@
 #      MODE=nativo bash deploy/instalar.sh     instala sem Docker (serviço systemd)
 #
 #  Voltar a correr o script atualiza a aplicação e mantém os dados e o .env.
+#  Os dados (base de dados, PDFs, fotografias de perfil) ficam em $INSTALL_DIR/data e NUNCA são
+#  substituídos: antes de atualizar é feita uma cópia de segurança e, no fim, confirma-se que nada se perdeu.
 # =============================================================================
 set -Eeuo pipefail
 
@@ -78,6 +80,22 @@ timedatectl set-timezone Europe/Lisbon 2>/dev/null || ln -sf /usr/share/zoneinfo
 systemctl enable --now cron >/dev/null 2>&1 || true
 ok "Pacotes base instalados (fuso horário: Europe/Lisbon)"
 
+# ------------------------------------------------------------------ proteção dos dados (atualizações)
+DB_FILE="$INSTALL_DIR/data/refeitorio.db"
+db_counts() {  # "contas pedidos ementas" — usado para confirmar que a atualização não perdeu nada
+  sqlite3 -readonly "$DB_FILE" "SELECT (SELECT COUNT(*) FROM users)||' '||(SELECT COUNT(*) FROM orders)||' '||(SELECT COUNT(*) FROM menus);" 2>/dev/null || echo ""
+}
+BEFORE_COUNTS=""
+if [[ -s "$DB_FILE" ]]; then
+  step "Cópia de segurança dos dados antes de atualizar"
+  mkdir -p "$BACKUP_DIR"
+  PRE="$BACKUP_DIR/antes-da-atualizacao-$(date +%Y-%m-%d_%H%M%S)"
+  sqlite3 "$DB_FILE" ".backup '$PRE.db'" || die "Não foi possível copiar a base de dados — a atualização foi cancelada para não arriscar os dados."
+  tar -czf "$PRE-ficheiros.tgz" -C "$INSTALL_DIR" .env data/pdfs data/secret.key 2>/dev/null || true
+  BEFORE_COUNTS="$(db_counts)"
+  ok "Dados copiados para $PRE.db (contas/pedidos/ementas: ${BEFORE_COUNTS:-?})"
+fi
+
 # ------------------------------------------------------------------ ficheiros
 step "A copiar a aplicação para $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR/data"
@@ -140,7 +158,7 @@ SMTP_FROM='$SMTP_FROM'
 KITCHEN_EMAIL='$KITCHEN_EMAIL'
 
 APP_PORT=$APP_PORT
-ORDER_DEADLINE_TIME=14:30
+ORDER_DEADLINE_TIME=15:00
 DEADLINE_WEEKDAYS_ONLY=true
 AUTO_ORDERS_LIST=true
 APP_TIMEZONE=Europe/Lisbon
@@ -154,6 +172,11 @@ EOF
   ok "Configuração guardada em $ENV_FILE"
 else
   ok "Configuração existente mantida ($ENV_FILE). Use --reconfigurar para a refazer."
+  # Versão 2: o prazo dos pedidos passou das 14h30 para as 15h00 (só muda se ainda estiver no valor antigo)
+  if grep -qE "^ORDER_DEADLINE_TIME=['\"]?14:30['\"]?\s*$" "$ENV_FILE"; then
+    sed -i -E "s/^ORDER_DEADLINE_TIME=.*/ORDER_DEADLINE_TIME=15:00/" "$ENV_FILE"
+    ok "Prazo dos pedidos atualizado: 14h30 → 15h00"
+  fi
 fi
 APP_PORT="$(grep -E '^APP_PORT=' "$ENV_FILE" | cut -d= -f2 | tr -d "'\"" || true)"
 APP_PORT="${APP_PORT:-8080}"
@@ -261,6 +284,22 @@ for i in $(seq 1 90); do
     die "A aplicação não respondeu. Veja os registos acima."
   fi
 done
+
+# ------------------------------------------------------------------ confirmar que os dados se mantiveram
+if [[ -n "$BEFORE_COUNTS" ]]; then
+  sleep 2
+  AFTER_COUNTS="$(db_counts)"
+  read -r B_U B_O B_M <<<"$BEFORE_COUNTS"
+  read -r A_U A_O A_M <<<"${AFTER_COUNTS:-? ? ?}"
+  if [[ -z "$AFTER_COUNTS" ]]; then
+    warn "Não consegui contar os registos depois da atualização (a cópia de antes está em $PRE.db)."
+  elif (( A_U >= B_U && A_O >= B_O && A_M >= B_M )); then
+    ok "Dados mantidos: $A_U contas, $A_O pedidos, $A_M ementas"
+  else
+    warn "ATENÇÃO: há menos registos do que antes da atualização (antes: $BEFORE_COUNTS · agora: $AFTER_COUNTS)."
+    warn "A cópia feita antes da atualização está em $PRE.db — fale com o suporte antes de continuar a usar a app."
+  fi
+fi
 
 # ------------------------------------------------------------------ cópias de segurança
 step "A configurar cópias de segurança diárias"

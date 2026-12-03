@@ -1,4 +1,4 @@
-"""Confirmação por email das contas de Administração."""
+"""Confirmação por email das contas de Administração e das contas da cozinha."""
 from __future__ import annotations
 
 import hashlib
@@ -32,17 +32,18 @@ def send(request: Request, user_id: int) -> dict:
     """Envia o email de confirmação. Em modo de teste não envia: devolve o link para usar no browser.
     Lança mailer.MailError se o envio falhar."""
     with db.session() as conn:
-        user = conn.execute("SELECT id, name, email FROM users WHERE id = ?", (user_id,)).fetchone()
+        user = conn.execute("SELECT id, name, email, role FROM users WHERE id = ?", (user_id,)).fetchone()
     token = new_token(user_id)
     link = f"{base_url(request)}/confirmar-email?token={token}"
     if config.DEMO_MODE:
         return {"sent": False, "link": link,
                 "message": f"Modo de teste: os emails não são enviados. Abra o link de confirmação para ativar {user['email']}."}
+    kind = "da cozinha" if user["role"] == "kitchen" else "de Administração"
     mailer.send(
-        subject="[Refeitório] Confirme as suas credenciais de Administração",
+        subject=f"[Refeitório] Confirme a sua conta {kind}",
         body=(f"Olá {user['name']},\n\n"
-              "Foram criadas credenciais de Administração do SHOWREEL REFEITORIO para este email.\n"
-              "Para as ativar, abra o link abaixo:\n\n"
+              f"Foi criada uma conta {kind} do SHOWREEL REFEITORIO para este email.\n"
+              "Para a ativar, abra o link abaixo:\n\n"
               f"{link}\n\n"
               f"O link é válido durante {config.VERIFY_HOURS} horas. "
               "Se não pediu esta conta, ignore este email — a conta não fica ativa.\n\n— SHOWREEL REFEITORIO"),
@@ -52,23 +53,28 @@ def send(request: Request, user_id: int) -> dict:
             "message": f"Enviámos um email de confirmação para {user['email']}. Abra o link para ativar a conta."}
 
 
-def confirm(token: str) -> tuple[bool, str]:
+def confirm(token: str) -> tuple[bool, str, str]:
+    """Devolve (confirmado, mensagem, tipo de conta)."""
     if not token:
-        return False, "Link de confirmação incompleto."
+        return False, "Link de confirmação incompleto.", ""
     with db.session() as conn:
         user = conn.execute("SELECT id, name, email, role, verify_expires, email_verified FROM users WHERE verify_token = ?",
                             (_hash(token),)).fetchone()
         if not user:
-            return False, "Este link de confirmação não é válido ou já foi usado."
+            return False, "Este link de confirmação não é válido ou já foi usado.", ""
         if user["verify_expires"] and datetime.fromisoformat(user["verify_expires"]) < timeutil.now():
-            return False, "Este link de confirmação expirou. Peça um novo no ecrã de Administração."
+            return False, ("Este link de confirmação expirou. Peça um novo no ecrã de entrada "
+                           "(ou à Administração)."), user["role"]
         conn.execute("UPDATE users SET email_verified = 1, verify_token = '', verify_expires = '' WHERE id = ?",
                      (user["id"],))
     if user["role"] == "sysadmin":
         disable_initial()  # a partir daqui as credenciais iniciais deixam de funcionar
         return True, (f"Email {user['email']} confirmado. A sua conta de Administração está ativa — entre com o email "
-                      "e a palavra-passe. As credenciais iniciais foram desativadas.")
-    return True, f"Email {user['email']} confirmado."
+                      "e a palavra-passe. As credenciais iniciais foram desativadas."), "sysadmin"
+    if user["role"] == "kitchen":
+        return True, (f"Email {user['email']} confirmado. A sua conta da cozinha está ativa — entre em "
+                      "«Acesso da cozinha» com o email e a palavra-passe."), "kitchen"
+    return True, f"Email {user['email']} confirmado.", user["role"]
 
 
 def has_confirmed_admin() -> bool:

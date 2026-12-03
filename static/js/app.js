@@ -2,9 +2,14 @@
 (() => {
   "use strict";
 
-  const CATS = ["carne", "peixe", "vegan"];
-  const CAT_LABEL = { carne: "Carne", peixe: "Peixe", vegan: "Vegan" };
-  const CAT_ICON = { carne: "🥩", peixe: "🐟", vegan: "🥦" };
+  const CATS = ["carne", "peixe", "vegan", "dieta"];
+  const CAT_LABEL = { carne: "Carne", peixe: "Peixe", vegan: "Vegan", dieta: "Dieta" };
+  const CAT_ICON = { carne: "🥩", peixe: "🐟", vegan: "🥦", dieta: "🥗" };
+  // Estrutura da ementa de cada dia: 2 pratos de carne, 1 de peixe, 1 vegan e 1 de dieta
+  const CAT_MAX = { carne: 2, peixe: 1, vegan: 1, dieta: 1 };
+  const catLabel = (c) => CAT_LABEL[c] || c;
+  const PROFILE_EMOJIS = ["😀", "😎", "🤓", "🥳", "😇", "🤠", "👩‍🍳", "👨‍🍳", "🧑‍💻", "👩‍💼", "👨‍💼", "🎬", "🎥", "📸", "🎞️", "🎧",
+    "⚽", "🚴", "🏃", "🌻", "🌈", "⭐", "🔥", "🍀", "🐱", "🐶", "🦊", "🐼", "🦁", "🐧", "🍕", "🍔", "🥗", "🍣", "🍰", "☕"];
   const WEEKDAYS = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"];
   const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
 
@@ -36,7 +41,7 @@
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
   const deadlineText = () => {
     const s = state.session || {};
-    return `${s.deadline_label || "14h30"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
+    return `${s.deadline_label || "15h00"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
   };
   const companyOptions = (selected, name = "company") => ((state.session && state.session.companies) || ["Nova Imagem", "Showreel", "Light Film"])
     .map((c) => `<label class="company-opt"><input type="radio" name="${name}" value="${h(c)}" ${selected === c ? "checked" : ""} required><span>${h(c)}</span></label>`).join("");
@@ -70,6 +75,21 @@
       return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
     }
   }
+  // Fotografia de perfil, emoji ou iniciais
+  function avatarHtml(u, size = "") {
+    if (!u) return "";
+    const cls = `avatar ${size}`;
+    if (u.avatar_at && (u.id || u.user_id)) {
+      return `<img class="${cls}" src="/avatar/${u.id || u.user_id}?v=${encodeURIComponent(u.avatar_at)}" alt="" loading="lazy">`;
+    }
+    if (u.emoji) return `<span class="${cls} emoji" aria-hidden="true">${h(u.emoji)}</span>`;
+    const name = u.name || u.user_name || "";
+    const ini = name.split(/\s+/).filter(Boolean).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
+    return `<span class="${cls}" aria-hidden="true">${h(ini || "?")}</span>`;
+  }
+  const canOrder = () => !!(state.session && state.session.can_order);
+  const nextMealDay = () => (state.session && state.session.next_meal_day) || addDays(todayISO(), 1);
+
   function clearTimers() {
     state.timers.forEach((t) => { clearInterval(t); clearTimeout(t); });
     state.timers = [];
@@ -144,9 +164,14 @@
   function renderTopbar() {
     const s = state.session;
     if (!s || !s.role) { $user.innerHTML = ""; return; }
-    const name = s.role === "sysadmin" ? "🛡️ Administração"
-      : s.role === "admin" ? `👩‍🍳 ${h(s.user.name)}` : `Olá, ${h(s.user.name.split(" ")[0])}`;
-    $user.innerHTML = `<span class="who">${name}</span><button class="btn-ghost" id="logout">Sair</button>`;
+    let who;
+    if (s.role === "admin") who = `<span class="who">👩‍🍳 ${h(s.user.name)}</span>`;
+    else if (s.role === "sysadmin" && !s.can_order) who = `<span class="who">🛡️ Administração</span>`;
+    else {
+      const label = s.role === "sysadmin" ? `🛡️ ${h(s.user.name.split(" ")[0])}` : `Olá, ${h(s.user.name.split(" ")[0])}`;
+      who = `<a class="who" href="#/perfil" title="O meu perfil">${avatarHtml(s.user)}<span>${label}</span></a>`;
+    }
+    $user.innerHTML = `${who}<button class="btn-ghost" id="logout">Sair</button>`;
     document.getElementById("logout").onclick = async () => {
       try { await api("POST", "/api/auth/logout"); } catch (e) { /* ignora */ }
       state.session = { ...s, role: null, user: null };
@@ -173,6 +198,11 @@
     if (path === "/entrar" || path === "/registo") {
       if (role === "user") return go("#/");
       return renderAuth(path === "/registo" ? "register" : "login");
+    }
+    // Refeições e perfil: colaboradores e também contas de Administração
+    if (path === "/almoco" || path === "/perfil") {
+      if (!canOrder()) return go(role === "sysadmin" ? "#/admin" : "#/entrar");
+      return path === "/perfil" ? renderProfile() : renderUserHome();
     }
     const kitchenOk = role === "admin" || role === "sysadmin";
     if (path === "/cozinha" && !kitchenOk) return renderAdminLogin();
@@ -212,7 +242,8 @@
         </div>
         <a class="btn btn-outline btn-block" style="margin-top:10px" href="/_demo/entrar?perfil=sysadmin">🛡️ Entrar como administrador</a>
         <p class="small muted" style="margin:12px 0 0">Ou à mão — colaborador: <b>ana@exemplo.pt</b> / <b>demo1234</b> · cozinha: <b>cozinha</b> / <b>demo</b>
-        · administrador: <b>administrador</b> / <b>demo</b>. Também pode criar uma conta nova.</p>
+        · administrador: <b>administrador</b> / <b>demo</b> · administrador que também faz pedidos: <b>admin@exemplo.pt</b> / <b>demo1234</b>
+        (no ecrã inicial ou em «Administração»). Também pode criar uma conta nova.</p>
       </div>`;
   }
 
@@ -239,6 +270,7 @@
             <label class="field"><span>Palavra-passe</span><input class="input" name="password" type="password" autocomplete="${mode === "register" ? "new-password" : "current-password"}" required minlength="6" placeholder="${mode === "register" ? "Mínimo 6 caracteres" : "A sua palavra-passe"}"></label>
             <button class="btn btn-accent btn-block" type="submit">${mode === "register" ? "Criar conta e entrar" : "Entrar"}</button>
           </form>
+          <div id="sys-status"></div>
         </div>
         <a class="kitchen-link" href="#/cozinha">👩‍🍳 Acesso da cozinha</a>
         <a class="kitchen-link" style="margin-top:8px;font-size:.9rem" href="#/admin">🛡️ Administração</a>
@@ -257,13 +289,15 @@
       const btn = form.querySelector("button[type=submit]");
       setBusy(btn, true);
       try {
-        await api("POST", mode === "register" ? "/api/auth/register" : "/api/auth/login", fd);
+        const r = await api("POST", mode === "register" ? "/api/auth/register" : "/api/auth/login", fd);
         await loadSession();
         toast(mode === "register" ? "Conta criada. Bem-vindo(a)!" : "Sessão iniciada.", "ok");
-        go("#/");
+        go(r && r.role === "sysadmin" ? "#/almoco" : "#/");
       } catch (e) {
-        toast(e.message, "err");
         setBusy(btn, false);
+        const slot = document.getElementById("sys-status");
+        if (e.data && e.data.unverified && slot) { slot.innerHTML = confirmBox({ message: e.message }, e.data.email); bindResend(slot); }
+        else toast(e.message, "err");
       }
     };
   }
@@ -282,6 +316,7 @@
             <label class="field"><span>Palavra-passe</span><input class="input" name="password" type="password" autocomplete="current-password" required></label>
             <button class="btn btn-block" type="submit">Entrar na cozinha</button>
           </form>
+          <div id="sys-status"></div>
         </div>
         <a class="kitchen-link" href="#/entrar">← Voltar ao acesso dos colaboradores</a>
         ${demoBox()}
@@ -296,8 +331,10 @@
         await loadSession();
         go("#/cozinha/confirmados");
       } catch (e) {
-        toast(e.message, "err");
         setBusy(btn, false);
+        const slot = document.getElementById("sys-status");
+        if (e.data && e.data.unverified) { slot.innerHTML = confirmBox({ message: e.message }, e.data.email); bindResend(slot); }
+        else toast(e.message, "err");
       }
     };
   }
@@ -308,14 +345,14 @@
     if (!silent) loading();
     let ov;
     try { ov = await api("GET", "/api/me/overview"); } catch (e) { if (!silent) renderFatal(e.message); return; }
-    if (parseHash().path !== "/" || !state.session || state.session.role !== "user") return;
+    if (!["/", "/almoco"].includes(parseHash().path) || !canOrder()) return;
     state.overview = ov;
     ov.upcoming.forEach((u) => {
       if (!(u.meal_date in state.selection)) state.selection[u.meal_date] = u.my_order ? u.my_order.dish_id : null;
     });
     drawUserHome();
 
-    // Atualiza automaticamente quando chega a hora limite (18h00) de alguma ementa aberta.
+    // Atualiza automaticamente quando chega a hora limite (15h00) de alguma ementa aberta.
     const offset = Date.parse(ov.server_time) - Date.now();
     ov.upcoming.filter((u) => u.open).forEach((u) => {
       const ms = Date.parse(u.deadline) - (Date.now() + offset) + 1000;
@@ -333,13 +370,16 @@
     let todayInner;
     if (t && t.confirmed_at) {
       todayInner = `
-        <div class="my-dish"><span class="cat-label c-${t.category}">${CAT_LABEL[t.category]}</span><div class="name">${h(t.dish_name)}</div></div>
+        <div class="my-dish"><span class="cat-label c-${t.category}">${catLabel(t.category)}</span><div class="name">${h(t.dish_name)}</div></div>
         <div class="confirmed-big">✅ Almoço confirmado<small>Presença registada às ${timeOf(t.confirmed_at)}. Bom apetite!</small></div>`;
     } else if (t) {
       todayInner = `
-        <div class="my-dish"><span class="cat-label c-${t.category}">${CAT_LABEL[t.category]}</span><div class="name">${h(t.dish_name)}</div></div>
+        <div class="my-dish"><span class="cat-label c-${t.category}">${catLabel(t.category)}</span><div class="name">${h(t.dish_name)}</div></div>
         <button class="btn btn-hero btn-block" id="checkin"><span class="ico">🍽️</span> CONFIRMAR O MEU ALMOÇO</button>
         <p class="small muted center" style="margin:10px 0 0">Carregue quando estiver no refeitório para confirmar a sua presença.</p>`;
+    } else if (ov.today_meal_day === false) {
+      todayInner = `<p class="muted" style="margin-top:10px">🗓️ ${h(ov.today_no_meal)}</p>
+        <p class="small muted">Há almoços de segunda a sexta-feira, exceto feriados.</p>`;
     } else {
       todayInner = `<p class="muted" style="margin-top:10px">Não tem reserva de almoço para hoje.</p>
         <p class="small muted">As reservas são feitas até às ${deadlineText()}.</p>`;
@@ -348,16 +388,19 @@
     const cards = ov.upcoming.map(menuCard).join("");
     const noTomorrow = ov.tomorrow_published ? "" : `
       <div class="card"><div class="notice notice-info"><span class="ico">🕒</span>
-        <div>A ementa de amanhã (${h(ov.tomorrow_long)}) ainda não foi publicada pela cozinha. Volte mais tarde.</div></div></div>`;
+        <div>A ementa do próximo dia com almoço (${h(ov.tomorrow_long)}) ainda não foi publicada pela cozinha. Volte mais tarde.</div></div></div>`;
 
-    $app.innerHTML = `
+    const adminNav = state.session.role === "sysadmin"
+      ? `<nav class="nav-tabs"><a href="#/admin/listas">🛡️ Voltar à Administração</a><a href="#/almoco" class="active">🍽️ O meu almoço</a><a href="#/perfil">🙂 O meu perfil</a></nav>` : "";
+    $app.innerHTML = `${adminNav}
       <div class="user-layout">
         <aside class="side">
           <section class="card today-card">
-            <div class="eyebrow">Hoje · Olá, ${firstName}${ov.user.company ? ` · ${h(ov.user.company)}` : ""}</div>
+            <div class="eyebrow" style="display:flex;align-items:center;gap:8px">${avatarHtml(ov.user, "sm")} Hoje · Olá, ${firstName}${ov.user.company ? ` · ${h(ov.user.company)}` : ""}</div>
             <h2>${h(cap(ov.today_long))}</h2>
             ${todayInner}
           </section>
+          <a class="kitchen-link" href="#/perfil" style="margin-top:12px">🙂 O meu perfil · fotografia e emoji</a>
         </aside>
         <section>
           <h1 style="margin:6px 2px 14px">Ementas e reservas</h1>
@@ -408,15 +451,17 @@
     const mine = u.my_order;
     const sel = state.selection[u.meal_date];
     const dishById = {};
-    CATS.forEach((c) => menu.dishes[c].forEach((d) => { dishById[d.id] = { ...d, category: c }; }));
+    const cats = Object.keys(menu.dishes).filter((c) => menu.dishes[c] && menu.dishes[c].length)
+      .sort((a, b) => (CATS.indexOf(a) + 1 || 99) - (CATS.indexOf(b) + 1 || 99));
+    cats.forEach((c) => menu.dishes[c].forEach((d) => { dishById[d.id] = { ...d, category: c }; }));
 
     const badge = u.open
       ? `<span class="badge badge-open">● Aberto até ${h(u.deadline_label)}</span>`
       : `<span class="badge badge-closed">🔒 Prazo encerrado</span>`;
 
-    const cats = CATS.map((c) => `
+    const catsHtml = cats.map((c) => `
       <div class="category">
-        <span class="cat-label c-${c}">${CAT_ICON[c]} ${CAT_LABEL[c]}</span>
+        <span class="cat-label c-${c}">${CAT_ICON[c] || "🍽️"} ${catLabel(c)}</span>
         <div class="dish-list">
           ${menu.dishes[c].map((d) => `
             <button type="button" class="dish ${c} ${sel === d.id ? "selected" : ""}" data-date="${u.meal_date}" data-id="${d.id}"
@@ -429,7 +474,7 @@
     let status = "";
     if (mine) {
       status = `<div class="notice notice-ok" style="margin-top:14px"><span class="ico">✅</span><div>
-        A sua reserva: <b>${CAT_LABEL[mine.category]} — ${h(mine.dish_name)}</b><br>
+        A sua reserva: <b>${catLabel(mine.category)} — ${h(mine.dish_name)}</b><br>
         <span class="small">Registada em ${dateTimeOf(mine.updated_at)} · <a href="/api/me/orders/${u.meal_date}/pdf" target="_blank" rel="noopener">ver comprovativo PDF</a></span>
       </div></div>`;
     }
@@ -441,7 +486,7 @@
     if (u.open) {
       const changed = sel && (!mine || mine.dish_id !== sel);
       const label = mine ? "Guardar alteração" : "Confirmar escolha";
-      const chosen = sel && dishById[sel] ? `${CAT_LABEL[dishById[sel].category]}: ${dishById[sel].name}` : "";
+      const chosen = sel && dishById[sel] ? `${catLabel(dishById[sel].category)}: ${dishById[sel].name}` : "";
       actions = `
         <div class="actions ${mine ? "" : "single"}">
           <button class="btn btn-accent" data-action="save" data-date="${u.meal_date}" ${changed ? "" : "disabled"}>
@@ -459,7 +504,7 @@
           ${badge}
         </div>
         ${menu.notes ? `<p class="small muted" style="margin:8px 0 0">📝 ${h(menu.notes)}</p>` : ""}
-        <div class="menu-cats">${cats}</div>
+        <div class="menu-cats">${catsHtml}</div>
         ${status}
         ${actions}
       </article>`;
@@ -512,9 +557,12 @@
     (views[tab] || kitchenConfirmed)(params);
   }
 
+  const catTh = () => CATS.map((c) => `<th>${CAT_LABEL[c]}</th>`).join("");
+  const catTd = (row) => CATS.map((c) => `<td>${row[c] || 0}</td>`).join("");
+
   function statsHtml(confirmed, reserved, showOf) {
     return `<div class="stats">
-      ${CATS.map((c) => `<div class="stat ${c}"><span>${CAT_LABEL[c]}</span><b>${confirmed[c]}</b>${showOf ? `<small>de ${reserved[c]} reservas</small>` : ""}</div>`).join("")}
+      ${CATS.map((c) => `<div class="stat ${c}"><span>${CAT_LABEL[c]}</span><b>${confirmed[c] || 0}</b>${showOf ? `<small>de ${reserved[c] || 0} reservas</small>` : ""}</div>`).join("")}
       <div class="stat total"><span>Total</span><b>${confirmed.total}</b>${showOf ? `<small>de ${reserved.total} reservas</small>` : ""}</div>
     </div>`;
   }
@@ -567,12 +615,12 @@
       const conf = d.orders.filter((o) => o.confirmed_at).sort((a, b) => b.confirmed_at.localeCompare(a.confirmed_at));
       const pend = d.orders.filter((o) => !o.confirmed_at);
       document.getElementById("k-confirmed").innerHTML = conf.length ? conf.map((o) => `
-        <li><span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
-        <div class="sub">${CAT_LABEL[o.category]} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="tick">✓ ${timeOf(o.confirmed_at)}</span></li>`).join("")
+        <li>${avatarHtml(o, "sm")}<span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
+        <div class="sub">${catLabel(o.category)} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="tick">✓ ${timeOf(o.confirmed_at)}</span></li>`).join("")
         : `<li class="empty" style="display:block">Ainda ninguém confirmou presença.</li>`;
       document.getElementById("k-pending").innerHTML = pend.length ? pend.map((o) => `
-        <li><span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
-        <div class="sub">${CAT_LABEL[o.category]} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="wait">a aguardar</span></li>`).join("")
+        <li>${avatarHtml(o, "sm")}<span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
+        <div class="sub">${catLabel(o.category)} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="wait">a aguardar</span></li>`).join("")
         : `<li class="empty" style="display:block">${d.orders.length ? "Todas as reservas foram confirmadas. 🎉" : "Não há reservas para este dia."}</li>`;
       document.getElementById("k-live").textContent = `Em tempo real · atualizado às ${d.server_time.slice(11, 19)}`;
     };
@@ -625,7 +673,7 @@
         ? (d.list_sent_at
           ? `<div class="notice notice-ok"><span class="ico">✅</span><div>Pedidos fechados (${h(d.deadline_text)}). Lista gerada automaticamente em ${dateTimeOf(d.list_sent_at)} — ${h(d.list_status)}.</div></div>`
           : `<div class="notice notice-ok"><span class="ico">🔒</span><div>Pedidos fechados (${h(d.deadline_text)}). A lista está completa.</div></div>`)
-        : `<div class="notice notice-warn"><span class="ico">⏳</span><div>Pedidos ainda abertos até <b>${h(d.deadline_text)}</b>. Nessa hora a lista fecha e é enviada automaticamente à cozinha.</div></div>`;
+        : `<div class="notice notice-warn"><span class="ico">⏳</span><div>Pedidos ainda abertos até <b>${h(d.deadline_text)}</b>. Nessa hora a lista fecha, é impressa de imediato na impressora da rede e enviada por email à cozinha.</div></div>`;
       body.innerHTML = `
         <section class="card">
           <div class="row">
@@ -645,18 +693,18 @@
         </section>
         <div class="kitchen-layout" style="margin-top:16px">
           <section class="card"><h2>Quantidades por prato</h2>
-            <ul class="list">${d.dishes.length ? d.dishes.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${CAT_LABEL[x.category]}</div></div><b style="font-size:1.4rem">${x.count}</b></li>`).join("")
+            <ul class="list">${d.dishes.length ? d.dishes.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${catLabel(x.category)}</div></div><b style="font-size:1.4rem">${x.count}</b></li>`).join("")
               : `<li class="empty" style="display:block">Sem pedidos para este dia.</li>`}</ul>
           </section>
           <section class="card"><h2>Por empresa</h2>
-            <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th></tr></thead>
-            <tbody>${d.companies.length ? d.companies.map((c) => `<tr><td><b>${h(c.company)}</b></td><td>${c.carne}</td><td>${c.peixe}</td><td>${c.vegan}</td><td><b>${c.total}</b></td></tr>`).join("")
-              : `<tr><td colspan="5" class="empty">—</td></tr>`}</tbody></table></div>
+            <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th>${catTh()}<th>Total</th></tr></thead>
+            <tbody>${d.companies.length ? d.companies.map((c) => `<tr><td><b>${h(c.company)}</b></td>${catTd(c)}<td><b>${c.total}</b></td></tr>`).join("")
+              : `<tr><td colspan="${CATS.length + 2}" class="empty">—</td></tr>`}</tbody></table></div>
           </section>
         </div>
         <section class="card" style="margin-top:16px"><h2>Lista nominal por prato</h2>
           ${d.dishes.length ? d.dishes.map((x) => `
-            <div class="ol-group ${x.category}"><div class="ol-head">${CAT_LABEL[x.category]} — ${h(x.dish_name)} <span>(${x.count})</span></div>
+            <div class="ol-group ${x.category}"><div class="ol-head">${catLabel(x.category)} — ${h(x.dish_name)} <span>(${x.count})</span></div>
               <ul>${x.people.slice().sort((a, b) => (a.company + a.name).localeCompare(b.company + b.name)).map((p) => `<li>${h(p.name)} <small>${h(p.company)}</small></li>`).join("")}</ul></div>`).join("")
             : `<p class="muted">Sem pedidos.</p>`}
         </section>`;
@@ -679,7 +727,7 @@
 
   // --- Ementas
   async function kitchenMenus(params) {
-    const date = params.get("data") || addDays(todayISO(), 1);
+    const date = params.get("data") || nextMealDay();
     $app.innerHTML = `${kitchenNav("ementas")}
       <div class="kitchen-layout">
         <section class="card menu-editor" id="editor"><div class="loading"><div class="spinner"></div></div></section>
@@ -694,10 +742,12 @@
     try { d = await api("GET", `/api/admin/menus/${date}`); } catch (e) { toast(e.message, "err"); return; }
     const dishes = {};
     CATS.forEach((c) => {
-      dishes[c] = d.menu ? d.menu.dishes[c].map((x) => ({ id: x.id, name: x.name })) : [];
-      if (!dishes[c].length) dishes[c].push({ id: null, name: "" });
+      // espaços fixos por categoria (2 de carne, 1 de peixe, 1 vegan, 1 de dieta)
+      dishes[c] = d.menu ? (d.menu.dishes[c] || []).map((x) => ({ id: x.id, name: x.name })) : [];
+      while (dishes[c].length < CAT_MAX[c]) dishes[c].push({ id: null, name: "" });
     });
-    state.editor = { date, dishes, notes: d.menu ? d.menu.notes : "", exists: !!d.menu, orders: d.orders, open: d.open, long: d.long_date };
+    state.editor = { date, dishes, notes: d.menu ? d.menu.notes : "", exists: !!d.menu, orders: d.orders, open: d.open, long: d.long_date,
+      mealDay: d.meal_day !== false, noMeal: d.no_meal_reason || "", nextDay: d.next_meal_day };
     drawEditor();
   }
 
@@ -711,24 +761,26 @@
       <h2>Ementa do dia</h2>
       <label class="field"><span>Data do almoço</span><input type="date" class="input" id="ed-date" value="${ed.date}" min="${todayISO()}"></label>
       <p class="small muted" style="text-transform:none">${h(cap(ed.long))} · pedidos até às ${deadlineText()}
-        ${ed.open ? `<span class="badge badge-open">aberto</span>` : `<span class="badge badge-closed">prazo encerrado</span>`}
+        ${!ed.mealDay ? `<span class="badge badge-closed">sem almoços</span>` : ed.open ? `<span class="badge badge-open">aberto</span>` : `<span class="badge badge-closed">prazo encerrado</span>`}
         ${ed.orders ? `· <b>${ed.orders} reserva(s)</b>` : ""}</p>
       ${past ? `<div class="notice notice-warn"><span class="ico">⚠️</span><div>Este dia já passou e não pode ser alterado.</div></div>` : ""}
+      ${!ed.mealDay ? `<div class="notice notice-danger"><span class="ico">🗓️</span><div>${h(ed.noMeal)} As ementas são só de segunda a sexta-feira, exceto feriados.
+        <div style="margin-top:8px"><button type="button" class="btn btn-light btn-sm" id="ed-next">Ir para ${h(shortDate(ed.nextDay))} →</button></div></div></div>` : ""}
       <div class="cats">
       ${CATS.map((c) => `
         <div class="cat-block ${c}">
-          <span class="cat-label c-${c}">${CAT_ICON[c]} ${CAT_LABEL[c]} <small class="muted" style="text-transform:none;letter-spacing:0">(obrigatório)</small></span>
+          <span class="cat-label c-${c}">${CAT_ICON[c]} ${CAT_LABEL[c]} <small class="muted" style="text-transform:none;letter-spacing:0">${CAT_MAX[c] > 1 ? `(${CAT_MAX[c]} pratos)` : "(1 prato)"}</small></span>
           ${ed.dishes[c].map((d, i) => `
+            ${CAT_MAX[c] > 1 ? `<span class="slot-label">Prato ${i + 1}</span>` : ""}
             <div class="dish-input">
-              <input class="input" data-cat="${c}" data-i="${i}" value="${h(d.name)}" placeholder="Nome do prato de ${CAT_LABEL[c].toLowerCase()}" maxlength="120">
-              ${ed.dishes[c].length > 1 ? `<button type="button" class="icon-btn" data-remove="${c}" data-i="${i}" aria-label="Remover prato">✕</button>` : ""}
+              <input class="input" data-cat="${c}" data-i="${i}" value="${h(d.name)}" placeholder="${i === 1 ? "2.º prato (opcional)" : `Prato de ${CAT_LABEL[c].toLowerCase()}`}" maxlength="120" ${!ed.mealDay ? "disabled" : ""}>
+              ${ed.dishes[c].length > CAT_MAX[c] ? `<button type="button" class="icon-btn" data-remove="${c}" data-i="${i}" aria-label="Remover prato">✕</button>` : ""}
             </div>`).join("")}
-          <button type="button" class="btn btn-light btn-sm" style="margin-top:10px" data-add="${c}">+ Adicionar prato</button>
         </div>`).join("")}
       </div>
       <label class="field"><span>Observações (opcional)</span><textarea class="input" id="ed-notes" maxlength="300" placeholder="Ex.: sopa de legumes e fruta incluídas">${h(ed.notes)}</textarea></label>
       <div class="actions ${ed.exists && !ed.orders ? "" : "single"}">
-        <button class="btn btn-accent" id="ed-save" ${past ? "disabled" : ""}>📣 ${ed.exists ? "Guardar alterações" : "Publicar ementa"}</button>
+        <button class="btn btn-accent" id="ed-save" ${past || !ed.mealDay ? "disabled" : ""}>📣 ${ed.exists ? "Guardar alterações" : "Publicar ementa"}</button>
         ${ed.exists && !ed.orders ? `<button class="btn btn-danger" id="ed-delete">Apagar ementa</button>` : ""}
       </div>`;
 
@@ -737,23 +789,17 @@
       inp.oninput = () => { ed.dishes[inp.dataset.cat][Number(inp.dataset.i)].name = inp.value; };
     });
     el.querySelector("#ed-notes").oninput = (e) => { ed.notes = e.target.value; };
-    el.querySelectorAll("[data-add]").forEach((b) => {
-      b.onclick = () => {
-        const c = b.dataset.add;
-        if (ed.dishes[c].length >= 10) return toast("Máximo de 10 pratos por categoria.", "err");
-        ed.dishes[c].push({ id: null, name: "" });
-        drawEditor();
-        const inputs = document.querySelectorAll(`input[data-cat=${c}]`);
-        inputs[inputs.length - 1].focus();
-      };
-    });
+    const nextBtn = el.querySelector("#ed-next");
+    if (nextBtn) nextBtn.onclick = () => { history.replaceState(null, "", `#/cozinha/ementas?data=${ed.nextDay}`); loadEditor(ed.nextDay); };
     el.querySelectorAll("[data-remove]").forEach((b) => {
       b.onclick = () => { ed.dishes[b.dataset.remove].splice(Number(b.dataset.i), 1); drawEditor(); };
     });
     const save = el.querySelector("#ed-save");
     save.onclick = async () => {
       for (const c of CATS) {
-        if (!ed.dishes[c].some((d) => d.name.trim())) { toast(`A categoria ${CAT_LABEL[c]} é obrigatória: indique pelo menos um prato.`, "err"); return; }
+        const n = ed.dishes[c].filter((d) => d.name.trim()).length;
+        if (!n) { toast(`A categoria ${CAT_LABEL[c]} é obrigatória: indique o prato.`, "err"); return; }
+        if (n > CAT_MAX[c]) { toast(`A categoria ${CAT_LABEL[c]} tem no máximo ${CAT_MAX[c]} prato(s): remova o que está a mais.`, "err"); return; }
       }
       setBusy(save, true, "A publicar…");
       try {
@@ -785,7 +831,7 @@
       <li style="align-items:flex-start">
         <div class="grow">
           <div class="title">${h(cap(m.long_date))}</div>
-          <div class="menu-summary">${CATS.map((c) => `<div><b class="c-${c}">${CAT_LABEL[c]}</b> ${m.dishes[c].map((x) => h(x.name)).join(" · ")}</div>`).join("")}</div>
+          <div class="menu-summary">${CATS.map((c) => `<div><b class="c-${c}">${CAT_LABEL[c]}</b> ${(m.dishes[c] || []).map((x) => h(x.name)).join(" · ")}</div>`).join("")}</div>
           <div class="small muted">${m.orders} reserva(s) · ${m.open ? "pedidos abertos" : "prazo encerrado"}</div>
         </div>
         ${m.meal_date >= today ? `<a class="btn btn-light btn-sm" href="#/cozinha/ementas?data=${m.meal_date}">Editar</a>` : `<a class="btn btn-light btn-sm" href="#/cozinha/reservas?data=${m.meal_date}">Ver</a>`}
@@ -802,7 +848,7 @@
   };
 
   async function kitchenOrders(params) {
-    const date = params.get("data") || addDays(todayISO(), 1);
+    const date = params.get("data") || nextMealDay();
     $app.innerHTML = `${kitchenNav("reservas")}
       <section class="card">
         <div class="row">
@@ -830,7 +876,7 @@
               return `<tr>
                 <td><b>${h(o.user_name)}</b><div class="small muted">${h(o.user_email)}</div></td>
                 <td>${h(o.company || "—")}</td>
-                <td><span class="cat-label c-${o.category}">${CAT_LABEL[o.category]}</span></td>
+                <td><span class="cat-label c-${o.category}">${catLabel(o.category)}</span></td>
                 <td>${h(o.dish_name)}</td>
                 <td class="small">${dateTimeOf(o.updated_at)}</td>
                 <td><span class="badge ${st[0]}" title="${h(o.email_error)}">${st[1]}</span>
@@ -861,7 +907,7 @@
     const body = document.getElementById("u-body");
     if (!d.users.length) { body.innerHTML = `<div class="empty"><div class="big">👥</div><p>Ainda não há colaboradores registados.</p></div>`; return; }
     body.innerHTML = `<p class="small muted">${d.users.length} colaborador(es)</p><ul class="list">${d.users.map((u) => `
-      <li><div class="grow"><div class="title">${h(u.name)}</div><div class="sub">${h(u.company || "sem empresa")} · ${h(u.email)} · registado em ${shortDate(u.created_at.slice(0, 10))} · ${u.orders} pedido(s)</div></div>
+      <li>${avatarHtml(u, "sm")}<div class="grow"><div class="title">${h(u.name)}</div><div class="sub">${h(u.company || "sem empresa")} · ${h(u.email)} · registado em ${shortDate(u.created_at.slice(0, 10))} · ${u.orders} pedido(s)</div></div>
       <button class="btn btn-danger btn-sm" data-del="${u.id}" data-name="${h(u.name)}">Remover</button></li>`).join("")}</ul>`;
     body.querySelectorAll("[data-del]").forEach((b) => {
       b.onclick = async () => {
@@ -884,6 +930,11 @@
           <span class="badge ${d.smtp_configured ? "badge-open" : "badge-closed"}">${d.smtp_configured ? "ativo" : "inativo"}</span></li>
         <li><div class="grow"><div class="title">Email da cozinha</div><div class="sub">${h(d.kitchen_email || "—")}</div></div></li>
         <li><div class="grow"><div class="title">Hora limite dos pedidos</div><div class="sub">${h(d.deadline_label)} do dia útil anterior (${h(d.timezone)}) — ex.: almoço de segunda → sexta às ${h(d.deadline_label)}</div></div></li>
+        <li><div class="grow"><div class="title">Impressão automática da lista de pedidos</div><div class="sub">${d.auto_print_list
+          ? (d.printers ? `Às ${h(d.deadline_label)} a lista é impressa de imediato na impressora da rede predefinida.` : "Ligada, mas ainda não há impressora da rede configurada (Administração → Impressora).")
+          : "Desligada (Administração → Impressora)."}</div></div>
+          <span class="badge ${d.auto_print_list && d.printers ? "badge-open" : "badge-closed"}">${d.auto_print_list && d.printers ? "ativa" : "inativa"}</span></li>
+        <li><div class="grow"><div class="title">Dias com almoço</div><div class="sub">Segunda a sexta-feira, exceto feriados</div></div></li>
         <li><div class="grow"><div class="title">Colaboradores registados</div><div class="sub">${d.users}</div></div></li>
         <li><div class="grow"><div class="title">Hora do servidor</div><div class="sub">${dateTimeOf(d.server_time)}</div></div></li>
       </ul>
@@ -1015,13 +1066,15 @@
       ["contas", "👥 Contas"],
       ["email", "✉️ Contas de email"],
       ["impressora", "🖨️ Impressora"],
+      ["feriados", "📅 Feriados"],
     ];
     return `${initialBanner()}<nav class="nav-tabs">${items.map(([k, l]) => `<a href="#/admin/${k}" class="${tab === k ? "active" : ""}">${l}</a>`).join("")}
-      <a href="#/cozinha/confirmados">👩‍🍳 Painel da cozinha</a></nav>`;
+      <a href="#/cozinha/confirmados">👩‍🍳 Painel da cozinha</a>
+      ${canOrder() ? `<a href="#/almoco">🍽️ O meu almoço</a>` : ""}</nav>`;
   }
 
   function renderSys(tab, params) {
-    const views = { listas: sysLists, contas: sysAccounts, email: sysEmail, impressora: sysPrinter };
+    const views = { listas: sysLists, contas: sysAccounts, email: sysEmail, impressora: sysPrinter, feriados: sysHolidays };
     (views[tab] || sysLists)(params);
   }
 
@@ -1104,7 +1157,7 @@
         <section class="card">
           <div class="row"><div><div class="eyebrow">Resultado</div><h2 style="margin:0">${h(d.label)}</h2></div></div>
           <div class="stats" style="margin-top:14px">
-            ${CATS.map((c) => `<div class="stat ${c}"><span>${CAT_LABEL[c]}</span><b>${t[c]}</b></div>`).join("")}
+            ${CATS.map((c) => `<div class="stat ${c}"><span>${CAT_LABEL[c]}</span><b>${t[c] || 0}</b></div>`).join("")}
             <div class="stat total"><span>Total</span><b>${t.total}</b><small>${t.confirmed} confirmadas</small></div>
           </div>
           <div class="actions" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
@@ -1116,23 +1169,23 @@
         </section>
         <div class="kitchen-layout" style="margin-top:16px">
           <section class="card"><h2>Resumo por dia</h2>
-            <div class="table-wrap"><table class="data"><thead><tr><th>Dia</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th><th>Confirm.</th></tr></thead>
-            <tbody>${d.per_day.length ? d.per_day.map((x) => `<tr><td>${h(cap(longDate(x.meal_date)))}</td><td>${x.carne}</td><td>${x.peixe}</td><td>${x.vegan}</td><td><b>${x.total}</b></td><td>${x.confirmed}</td></tr>`).join("")
-              : `<tr><td colspan="6" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
+            <div class="table-wrap"><table class="data"><thead><tr><th>Dia</th>${catTh()}<th>Total</th><th>Confirm.</th></tr></thead>
+            <tbody>${d.per_day.length ? d.per_day.map((x) => `<tr><td>${h(cap(longDate(x.meal_date)))}</td>${catTd(x)}<td><b>${x.total}</b></td><td>${x.confirmed}</td></tr>`).join("")
+              : `<tr><td colspan="${CATS.length + 3}" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
           </section>
           <section class="card"><h2>Totais por prato</h2>
-            <ul class="list">${d.per_dish.length ? d.per_dish.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${CAT_LABEL[x.category]}</div></div><b>${x.count}</b></li>`).join("")
+            <ul class="list">${d.per_dish.length ? d.per_dish.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${catLabel(x.category)}</div></div><b>${x.count}</b></li>`).join("")
               : `<li class="empty" style="display:block">—</li>`}</ul>
           </section>
         </div>
         <section class="card" style="margin-top:16px"><h2>Por empresa</h2>
-          <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th></tr></thead>
-          <tbody>${d.per_company.length ? d.per_company.map((c) => `<tr><td><b>${h(c.company)}</b></td><td>${c.carne}</td><td>${c.peixe}</td><td>${c.vegan}</td><td><b>${c.total}</b></td></tr>`).join("")
-            : `<tr><td colspan="5" class="empty">—</td></tr>`}</tbody></table></div>
+          <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th>${catTh()}<th>Total</th></tr></thead>
+          <tbody>${d.per_company.length ? d.per_company.map((c) => `<tr><td><b>${h(c.company)}</b></td>${catTd(c)}<td><b>${c.total}</b></td></tr>`).join("")
+            : `<tr><td colspan="${CATS.length + 2}" class="empty">—</td></tr>`}</tbody></table></div>
         </section>
         <section class="card" style="margin-top:16px"><h2>Detalhe (${d.rows.length})</h2>
           <div class="table-wrap"><table class="data"><thead><tr><th>Data</th><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
-          <tbody>${d.rows.length ? d.rows.map((r) => `<tr><td>${shortDate(r.meal_date)}</td><td><b>${h(r.user_name)}</b></td><td>${h(r.company || "—")}</td><td><span class="cat-label c-${r.category}">${CAT_LABEL[r.category]}</span></td><td>${h(r.dish_name)}</td>
+          <tbody>${d.rows.length ? d.rows.map((r) => `<tr><td>${shortDate(r.meal_date)}</td><td><b>${h(r.user_name)}</b></td><td>${h(r.company || "—")}</td><td><span class="cat-label c-${r.category}">${catLabel(r.category)}</span></td><td>${h(r.dish_name)}</td>
             <td>${r.confirmed_at ? `<span class="tick">✓ ${timeOf(r.confirmed_at)}</span>` : `<span class="wait">—</span>`}</td></tr>`).join("")
             : `<tr><td colspan="6" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
         </section>`;
@@ -1180,8 +1233,8 @@
         <form id="a-form">
           <label class="field"><span>Tipo de conta</span><select class="input" name="role">
             <option value="user" ${u.role === "user" ? "selected" : ""}>Colaborador (faz pedidos)</option>
-            <option value="kitchen" ${u.role === "kitchen" ? "selected" : ""}>Cozinha (painel da cozinha)</option>
-            <option value="sysadmin" ${u.role === "sysadmin" ? "selected" : ""}>Administração (confirmação por email)</option></select></label>
+            <option value="kitchen" ${u.role === "kitchen" ? "selected" : ""}>Cozinha (painel da cozinha · confirmação por email)</option>
+            <option value="sysadmin" ${u.role === "sysadmin" ? "selected" : ""}>Administração (também faz pedidos · confirmação por email)</option></select></label>
           <label class="field"><span>Nome</span><input class="input" name="name" value="${h(u.name)}" required maxlength="80"></label>
           <label class="field"><span>Empresa (obrigatória para colaboradores)</span><select class="input" name="company">
             <option value="">—</option>${(state.session.companies || []).map((c) => `<option ${u.company === c ? "selected" : ""}>${h(c)}</option>`).join("")}</select></label>
@@ -1194,9 +1247,10 @@
             ${editing ? `<button class="btn btn-light" type="button" id="a-cancel">Cancelar</button>` : ""}
           </div>
         </form>
-        <p class="small muted" style="margin-top:12px">As contas de cozinha entram em «Acesso da cozinha» com o email e a palavra-passe.
-          As contas de <b>Administração</b> precisam de palavra-passe com 8 ou mais caracteres e só ficam ativas depois de a pessoa
-          <b>confirmar o email</b> no link que recebe.</p>`;
+        <p class="small muted" style="margin-top:12px">As contas da <b>cozinha</b> e de <b>Administração</b> só ficam ativas depois de a pessoa
+          <b>confirmar o email</b> no link que recebe. As da cozinha entram em «Acesso da cozinha» com o email e a palavra-passe.
+          As de Administração precisam de palavra-passe com 8 ou mais caracteres e podem também pedir e confirmar as suas refeições
+          (em «O meu almoço», ou entrando no ecrã inicial com as mesmas credenciais).</p>`;
       const form = document.getElementById("a-form");
       if (editing) document.getElementById("a-cancel").onclick = () => editor(null);
       form.onsubmit = async (ev) => {
@@ -1223,7 +1277,7 @@
       const el = document.getElementById("a-list");
       if (!el) return;
       el.innerHTML = users.length ? `<p class="small muted">${users.length} conta(s)</p><ul class="list">${users.map((u) => `
-        <li><div class="grow"><div class="title">${h(u.name)} <span class="badge ${u.role === "user" ? "badge-open" : "badge-muted"}">${u.role === "sysadmin" ? "🛡️ " : ""}${h(u.role_label)}</span>
+        <li>${avatarHtml(u, "sm")}<div class="grow"><div class="title">${h(u.name)} <span class="badge ${u.role === "user" ? "badge-open" : "badge-muted"}">${u.role === "sysadmin" ? "🛡️ " : ""}${h(u.role_label)}</span>
           ${u.active ? "" : `<span class="badge badge-closed">desativada</span>`}
           ${u.email_verified ? "" : `<span class="badge badge-closed">📧 email por confirmar</span>`}</div>
           <div class="sub">${u.company ? `<b>${h(u.company)}</b> · ` : ""}${h(u.email)} · ${u.orders} pedido(s)</div></div>
@@ -1433,7 +1487,7 @@
           <button class="btn btn-danger btn-sm" data-pdel="${p.id}">Remover</button></li>`).join("")
         : `<li class="empty" style="display:block">Ainda não há impressoras configuradas. Procure na rede ou adicione pelo endereço IP.</li>`}</ul>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="np-auto" ${d.auto_print_list ? "checked" : ""}>
-        Imprimir automaticamente a lista de pedidos na impressora predefinida quando o prazo fecha</label>
+        Imprimir de imediato a lista de pedidos na impressora predefinida quando os pedidos fecham (às ${h((state.session && state.session.deadline_label) || "15h00")})</label>
       <div class="kitchen-layout" style="margin-top:14px">
         <div>
           <h3>Procurar na rede</h3>
@@ -1501,6 +1555,141 @@
     };
   }
 
+
+  // ------------------------------------------------------------------ perfil (fotografia e emoji)
+  function resizeImage(file, size = 256) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, size, size);
+        ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Não foi possível ler esta imagem. Experimente outra fotografia.")); };
+      img.src = url;
+    });
+  }
+
+  async function renderProfile() {
+    await loadSession();
+    if (!canOrder()) return go("#/");
+    const u = state.session.user;
+    const back = state.session.role === "sysadmin"
+      ? `<nav class="nav-tabs"><a href="#/admin/listas">🛡️ Voltar à Administração</a><a href="#/almoco">🍽️ O meu almoço</a><a href="#/perfil" class="active">🙂 O meu perfil</a></nav>`
+      : `<a class="kitchen-link" href="#/" style="margin:0 0 12px">← Voltar às ementas</a>`;
+    $app.innerHTML = `${back}
+      <div class="auth-wrap" style="max-width:620px">
+        <section class="card">
+          <div class="eyebrow">O meu perfil</div>
+          <div class="profile-head">
+            <div id="p-preview">${avatarHtml(u, "xl")}</div>
+            <div><h1 style="margin:0">${h(u.name)}</h1><p class="muted" style="margin:4px 0 0">${h(u.email || "")}${u.company ? ` · ${h(u.company)}` : ""}</p></div>
+          </div>
+          <h2 style="margin-top:22px">📷 Fotografia</h2>
+          <p class="small muted">Tire uma fotografia ou escolha uma imagem. É cortada em quadrado e reduzida automaticamente.</p>
+          <div class="actions" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
+            <label class="btn btn-accent" style="cursor:pointer">📷 Escolher fotografia<input type="file" id="p-file" accept="image/*" hidden></label>
+            ${u.avatar_at ? `<button class="btn btn-light" id="p-remove">Remover fotografia</button>` : ""}
+          </div>
+          <h2 style="margin-top:22px">😀 Emoji</h2>
+          <p class="small muted">Aparece no seu perfil quando não há fotografia (e junto ao seu nome nas listas da cozinha).</p>
+          <div class="emoji-grid">${PROFILE_EMOJIS.map((e) => `<button type="button" data-emoji="${e}" class="${u.emoji === e ? "selected" : ""}" aria-label="${e}">${e}</button>`).join("")}</div>
+          <form id="p-emoji-form" class="row">
+            <input class="input" name="emoji" id="p-emoji" value="${h(u.emoji || "")}" maxlength="16" placeholder="Ou escreva/cole outro emoji 🙂" style="flex:1;min-width:160px;font-size:1.3rem">
+            <button class="btn" type="submit">Guardar emoji</button>
+            ${u.emoji ? `<button class="btn btn-light" type="button" id="p-emoji-clear">Sem emoji</button>` : ""}
+          </form>
+        </section>
+      </div>`;
+    const saveEmoji = async (emoji) => {
+      try { const r = await api("PUT", "/api/me/emoji", { emoji }); toast(r.message, "ok"); renderProfile(); }
+      catch (e) { toast(e.message, "err"); }
+    };
+    $app.querySelectorAll("[data-emoji]").forEach((b) => { b.onclick = () => saveEmoji(b.dataset.emoji); });
+    document.getElementById("p-emoji-form").onsubmit = (ev) => { ev.preventDefault(); saveEmoji(document.getElementById("p-emoji").value); };
+    const clear = document.getElementById("p-emoji-clear");
+    if (clear) clear.onclick = () => saveEmoji("");
+    document.getElementById("p-file").onchange = async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      try {
+        const image = await resizeImage(file);
+        document.getElementById("p-preview").innerHTML = `<img class="avatar xl" src="${image}" alt="">`;
+        const r = await api("PUT", "/api/me/avatar", { image });
+        toast(r.message, "ok");
+        renderProfile();
+      } catch (e) { toast(e.message, "err"); }
+    };
+    const rm = document.getElementById("p-remove");
+    if (rm) rm.onclick = async () => {
+      if (!confirm("Remover a fotografia de perfil?")) return;
+      try { const r = await api("DELETE", "/api/me/avatar"); toast(r.message, "ok"); renderProfile(); } catch (e) { toast(e.message, "err"); }
+    };
+  }
+
+  // --- Feriados (dias sem almoços)
+  async function sysHolidays(params) {
+    const year = Number(params.get("ano")) || Number(todayISO().slice(0, 4));
+    $app.innerHTML = `${sysNav("feriados")}<div id="h-body"><div class="loading"><div class="spinner"></div></div></div>`;
+    let d;
+    try { d = await api("GET", `/api/sys/holidays?ano=${year}`); } catch (e) { return; }
+    const extraKeys = new Set(d.extra.map((x) => x.date));
+    document.getElementById("h-body").innerHTML = `
+      <div class="kitchen-layout">
+        <section class="card">
+          <div class="row"><div><div class="eyebrow">Dias sem almoços</div><h2 style="margin:0">Feriados de ${d.year}</h2></div><div class="spacer"></div>
+            <a class="btn btn-light btn-sm" href="#/admin/feriados?ano=${d.year - 1}">← ${d.year - 1}</a>
+            <a class="btn btn-light btn-sm" href="#/admin/feriados?ano=${d.year + 1}">${d.year + 1} →</a></div>
+          <p class="small muted">Há almoços de <b>segunda a sexta-feira</b>. Ao sábado, ao domingo e nos feriados abaixo não há almoços:
+            a cozinha não consegue publicar ementas e o prazo dos pedidos passa para o dia útil anterior.</p>
+          <ul class="list holiday-list">${d.days.map((x) => {
+            const key = extraKeys.has(x.date) ? x.date : (extraKeys.has(x.date.slice(5)) ? x.date.slice(5) : "");
+            return `<li><div class="grow"><div class="title">${h(x.name)} ${x.national ? `<span class="badge badge-muted">nacional</span>` : `<span class="badge badge-open">acrescentado</span>`}</div>
+              <div class="sub">${h(x.weekday)}, ${shortDate(x.date)}</div></div>
+              ${key ? `<button class="btn btn-danger btn-sm" data-hdel="${h(key)}">Remover</button>` : ""}</li>`;
+          }).join("")}</ul>
+        </section>
+        <section class="card">
+          <h2>Acrescentar feriado</h2>
+          <p class="small muted">Para o feriado municipal, pontes ou outros dias em que a cozinha fecha.</p>
+          <form id="h-form">
+            <label class="field"><span>Data</span><input class="input" type="date" name="date" required></label>
+            <label class="field"><span>Nome</span><input class="input" name="name" maxlength="60" placeholder="Ex.: Feriado municipal"></label>
+            <label class="check"><input type="checkbox" name="yearly"> Repete todos os anos (no mesmo dia)</label>
+            <button class="btn btn-accent btn-block" type="submit" style="margin-top:8px">➕ Acrescentar</button>
+          </form>
+          <label class="check" style="margin-top:18px"><input type="checkbox" id="h-carnaval" ${d.carnaval ? "checked" : ""}>
+            Sem almoços na terça-feira de Carnaval</label>
+        </section>
+      </div>`;
+    const form = document.getElementById("h-form");
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const r = await api("POST", "/api/sys/holidays", { date: form.date.value, name: form.elements["name"].value, yearly: form.yearly.checked });
+        toast(r.message, "ok"); await loadSession(); sysHolidays(params);
+      } catch (e) { toast(e.message, "err"); }
+    };
+    $app.querySelectorAll("[data-hdel]").forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm("Remover este feriado? Passa a haver almoço nesse dia (se for dia útil).")) return;
+        try { const r = await api("DELETE", `/api/sys/holidays/${encodeURIComponent(b.dataset.hdel)}`); toast(r.message, "ok"); await loadSession(); sysHolidays(params); }
+        catch (e) { toast(e.message, "err"); }
+      };
+    });
+    document.getElementById("h-carnaval").onchange = async (e) => {
+      try { const r = await api("PUT", "/api/sys/holidays/settings", { carnaval: e.target.checked }); toast(r.message, "ok"); await loadSession(); sysHolidays(params); }
+      catch (err) { toast(err.message, "err"); e.target.checked = !e.target.checked; }
+    };
+  }
+
   // ------------------------------------------------------------------ PWA
   function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent); }
   function isStandalone() { return window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true; }
@@ -1527,7 +1716,7 @@
   window.addEventListener("online", () => $offline.classList.add("hidden"));
   window.addEventListener("offline", () => $offline.classList.remove("hidden"));
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && state.session && state.session.role === "user" && parseHash().path === "/") renderUserHome(true);
+    if (document.visibilityState === "visible" && canOrder() && ["/", "/almoco"].includes(parseHash().path)) renderUserHome(true);
   });
   route();
 })();

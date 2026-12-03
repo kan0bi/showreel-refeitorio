@@ -1,6 +1,6 @@
 /* Service worker básico: guarda a "casca" da app para abrir rapidamente e funcionar sem rede.
    Os dados (/api) vão sempre ao servidor — nunca ficam em cache. */
-const CACHE = "refeitorio-v3";
+const CACHE = "refeitorio-v4";
 const SHELL = [
   "/",
   "/static/css/styles.css",
@@ -29,7 +29,8 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== location.origin) return;
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/cozinha/")) return; // sempre rede
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/cozinha/") || url.pathname.startsWith("/admin/")
+      || url.pathname.startsWith("/avatar/")) return; // sempre rede (dados e fotografias não ficam em cache)
 
   // Rede primeiro (para receber atualizações), cache como alternativa sem ligação
   event.respondWith(

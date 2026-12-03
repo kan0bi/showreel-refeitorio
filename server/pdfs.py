@@ -1,6 +1,7 @@
 """Geração de PDFs (fpdf2): comprovativo de pedido e relatório de confirmados (A4)."""
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from fpdf import FPDF
@@ -13,7 +14,10 @@ DARK = (17, 19, 24)
 ACCENT = (245, 183, 0)
 GREY = (110, 114, 124)
 LIGHT = (243, 244, 246)
-CAT_COLORS = {"carne": (192, 57, 43), "peixe": (31, 111, 178), "vegan": (46, 139, 87)}
+CAT_COLORS = {"carne": (192, 57, 43), "peixe": (31, 111, 178), "vegan": (46, 139, 87), "dieta": (142, 68, 173)}
+# largura das caixas de totais: as 4 categorias + Total ocupam a largura útil (180 mm)
+BOX_GAP = 3
+BOX_W = (180 - BOX_GAP * len(CATEGORIES)) / (len(CATEGORIES) + 1)
 
 _REPLACEMENTS = {
     "–": "-", "—": "-", "‘": "'", "’": "'", "“": '"',
@@ -22,11 +26,17 @@ _REPLACEMENTS = {
 
 
 def t(text: object) -> str:
-    """As fontes base do PDF usam Latin-1 (cobre todo o português)."""
+    """As fontes base do PDF usam Latin-1 (cobre todo o português).
+    Emojis e outros símbolos (ex.: nomes «Ana 🎬», pratos «Sopa 🍲») são retirados em vez de aparecerem como «?»."""
     s = str(text if text is not None else "")
     for a, b in _REPLACEMENTS.items():
         s = s.replace(a, b)
-    return s.encode("latin-1", errors="replace").decode("latin-1")
+    kept = "".join(ch for ch in s if ord(ch) < 256)
+    if kept != s:  # tirou-se algum emoji: arruma os espaços que ficaram (sem mexer no texto normal)
+        kept = re.sub(r"(?<=\S) {2,}(?=\S)", " ", kept).rstrip()
+        if s and ord(s[0]) >= 256:
+            kept = kept.lstrip()
+    return kept
 
 
 class BrandedPDF(FPDF):
@@ -137,9 +147,9 @@ def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
     pdf.ln(4)
 
     # Caixas de totais
-    box_w, gap = 42, 4
+    box_w, gap = BOX_W, BOX_GAP
     y = pdf.get_y()
-    boxes = [(CATEGORY_LABELS[c], counts[c], CAT_COLORS[c]) for c in CATEGORIES]
+    boxes = [(CATEGORY_LABELS[c], counts[c], CAT_COLORS.get(c, DARK)) for c in CATEGORIES]
     boxes.append(("Total", len(confirmed), DARK))
     for i, (label, value, color) in enumerate(boxes):
         x = 15 + i * (box_w + gap)
@@ -202,7 +212,7 @@ def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
             if o["category"] == c:
                 per_dish[o["dish_name"]] = per_dish.get(o["dish_name"], 0) + 1
         pdf.set_font("Helvetica", "B", 10)
-        pdf.set_text_color(*CAT_COLORS[c])
+        pdf.set_text_color(*CAT_COLORS.get(c, DARK))
         pdf.cell(0, 7, t(f"{CATEGORY_LABELS[c]}: {counts[c]}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_font("Helvetica", "", 10)
         pdf.set_text_color(*DARK)
@@ -235,9 +245,9 @@ def meals_list_pdf(data: dict) -> bytes:
     pdf.ln(3)
 
     tot = data["totals"]
-    box_w, gap, y = 42, 4, pdf.get_y()
+    box_w, gap, y = BOX_W, BOX_GAP, pdf.get_y()
     for i, (label, value, color) in enumerate(
-            [(CATEGORY_LABELS[c], tot[c], CAT_COLORS[c]) for c in CATEGORIES] + [("Total", tot["total"], DARK)]):
+            [(CATEGORY_LABELS[c], tot[c], CAT_COLORS.get(c, DARK)) for c in CATEGORIES] + [("Total", tot["total"], DARK)]):
         x = 15 + i * (box_w + gap)
         pdf.set_fill_color(*color)
         pdf.rect(x, y, box_w, 20, style="F")
@@ -268,7 +278,7 @@ def meals_list_pdf(data: dict) -> bytes:
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(*DARK)
     pdf.cell(0, 8, t("Resumo por dia"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    day_cols = [("Data", 50), ("Carne", 24), ("Peixe", 24), ("Vegan", 24), ("Total", 24), ("Confirmadas", 34)]
+    day_cols = [("Data", 40)] + [(CATEGORY_LABELS[c], 22) for c in CATEGORIES] + [("Total", 22), ("Confirmadas", 30)]
     header_row(day_cols)
     if not data["per_day"]:
         pdf.cell(180, 8, t("Sem refeições no período."), border="B", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -279,9 +289,9 @@ def meals_list_pdf(data: dict) -> bytes:
         fill = i % 2 == 1
         pdf.set_fill_color(*LIGHT)
         day = date.fromisoformat(d["meal_date"])
-        pdf.cell(50, 7, t(f"{timeutil.short_date(day)} ({timeutil.WEEKDAYS[day.weekday()][:3]})"), fill=fill, new_x=XPos.RIGHT)
-        for key in ("carne", "peixe", "vegan", "total", "confirmed"):
-            pdf.cell(24 if key != "confirmed" else 34, 7, str(d[key]), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(40, 7, t(f"{timeutil.short_date(day)} ({timeutil.WEEKDAYS[day.weekday()][:3]})"), fill=fill, new_x=XPos.RIGHT)
+        for key in (*CATEGORIES, "total", "confirmed"):
+            pdf.cell(22 if key != "confirmed" else 30, 7, str(d[key]), fill=fill, new_x=XPos.RIGHT)
         pdf.ln(7)
 
     # Totais por prato
@@ -290,9 +300,9 @@ def meals_list_pdf(data: dict) -> bytes:
     pdf.cell(0, 8, t("Totais por prato"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.set_font("Helvetica", "", 9.5)
     for d in data["per_dish"]:
-        pdf.set_text_color(*CAT_COLORS[d["category"]])
+        pdf.set_text_color(*CAT_COLORS.get(d["category"], DARK))
         pdf.set_font("Helvetica", "B", 9.5)
-        pdf.cell(22, 6, t(CATEGORY_LABELS[d["category"]]), new_x=XPos.RIGHT)
+        pdf.cell(22, 6, t(CATEGORY_LABELS.get(d["category"], d["category"])), new_x=XPos.RIGHT)
         pdf.set_text_color(*DARK)
         pdf.set_font("Helvetica", "", 9.5)
         pdf.cell(0, 6, t(f"{d['count']} x {d['dish_name']}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -303,14 +313,14 @@ def meals_list_pdf(data: dict) -> bytes:
         pdf.set_font("Helvetica", "B", 12)
         pdf.set_text_color(*DARK)
         pdf.cell(0, 8, t("Por empresa"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        comp_cols = [("Empresa", 60), ("Carne", 30), ("Peixe", 30), ("Vegan", 30), ("Total", 30)]
+        comp_cols = [("Empresa", 55)] + [(CATEGORY_LABELS[c], 25) for c in CATEGORIES] + [("Total", 25)]
         header_row(comp_cols)
         for i, c in enumerate(data["per_company"]):
             fill = i % 2 == 1
             pdf.set_fill_color(*LIGHT)
-            pdf.cell(60, 7, _clip(pdf, c["company"], 58), fill=fill, new_x=XPos.RIGHT)
-            for k in ("carne", "peixe", "vegan", "total"):
-                pdf.cell(30, 7, str(c[k]), fill=fill, new_x=XPos.RIGHT)
+            pdf.cell(55, 7, _clip(pdf, c["company"], 53), fill=fill, new_x=XPos.RIGHT)
+            for k in (*CATEGORIES, "total"):
+                pdf.cell(25, 7, str(c[k]), fill=fill, new_x=XPos.RIGHT)
             pdf.ln(7)
 
     # Detalhe
@@ -329,8 +339,8 @@ def meals_list_pdf(data: dict) -> bytes:
         pdf.cell(16, 7, timeutil.short_date(date.fromisoformat(r["meal_date"]))[:5], fill=fill, new_x=XPos.RIGHT)
         pdf.cell(48, 7, _clip(pdf, r["user_name"], 46), fill=fill, new_x=XPos.RIGHT)
         pdf.cell(26, 7, _clip(pdf, r.get("company") or "-", 24), fill=fill, new_x=XPos.RIGHT)
-        pdf.set_text_color(*CAT_COLORS[r["category"]])
-        pdf.cell(22, 7, t(CATEGORY_LABELS[r["category"]]), fill=fill, new_x=XPos.RIGHT)
+        pdf.set_text_color(*CAT_COLORS.get(r["category"], DARK))
+        pdf.cell(22, 7, t(CATEGORY_LABELS.get(r["category"], r["category"])), fill=fill, new_x=XPos.RIGHT)
         pdf.set_text_color(*DARK)
         pdf.cell(50, 7, _clip(pdf, r["dish_name"], 48), fill=fill, new_x=XPos.RIGHT)
         pdf.cell(18, 7, timeutil.fmt_time(r["confirmed_at"]) or "-", fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -353,9 +363,9 @@ def orders_list_pdf(data: dict) -> bytes:
     pdf.ln(3)
 
     tot = data["totals"]
-    box_w, gap, y = 42, 4, pdf.get_y()
+    box_w, gap, y = BOX_W, BOX_GAP, pdf.get_y()
     for i, (label, value, color) in enumerate(
-            [(CATEGORY_LABELS[c], tot[c], CAT_COLORS[c]) for c in CATEGORIES] + [("Total", tot["total"], DARK)]):
+            [(CATEGORY_LABELS[c], tot[c], CAT_COLORS.get(c, DARK)) for c in CATEGORIES] + [("Total", tot["total"], DARK)]):
         x = 15 + i * (box_w + gap)
         pdf.set_fill_color(*color)
         pdf.rect(x, y, box_w, 20, style="F")
@@ -393,9 +403,9 @@ def orders_list_pdf(data: dict) -> bytes:
     for i, d in enumerate(data["dishes"]):
         fill = i % 2 == 1
         pdf.set_fill_color(*LIGHT)
-        pdf.set_text_color(*CAT_COLORS[d["category"]])
+        pdf.set_text_color(*CAT_COLORS.get(d["category"], DARK))
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(30, 8, t(CATEGORY_LABELS[d["category"]]), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(30, 8, t(CATEGORY_LABELS.get(d["category"], d["category"])), fill=fill, new_x=XPos.RIGHT)
         pdf.set_text_color(*DARK)
         pdf.set_font("Helvetica", "", 10)
         pdf.cell(126, 8, _clip(pdf, d["dish_name"], 124), fill=fill, new_x=XPos.RIGHT)
@@ -404,16 +414,16 @@ def orders_list_pdf(data: dict) -> bytes:
 
     # 2. Por empresa
     section("2. Por empresa")
-    cols = [("Empresa", 60), ("Carne", 30), ("Peixe", 30), ("Vegan", 30), ("Total", 30)]
+    cols = [("Empresa", 55)] + [(CATEGORY_LABELS[c], 25) for c in CATEGORIES] + [("Total", 25)]
     header_row(cols)
     for i, c in enumerate(data["companies"]):
         fill = i % 2 == 1
         pdf.set_fill_color(*LIGHT)
-        pdf.cell(60, 7, _clip(pdf, c["company"], 58), fill=fill, new_x=XPos.RIGHT)
-        for k in ("carne", "peixe", "vegan"):
-            pdf.cell(30, 7, str(c[k]), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(55, 7, _clip(pdf, c["company"], 53), fill=fill, new_x=XPos.RIGHT)
+        for k in CATEGORIES:
+            pdf.cell(25, 7, str(c[k]), fill=fill, new_x=XPos.RIGHT)
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(30, 7, str(c["total"]), fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.cell(25, 7, str(c["total"]), fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_font("Helvetica", "", 10)
     if not data["companies"]:
         pdf.cell(180, 7, "-", border="B", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -423,10 +433,10 @@ def orders_list_pdf(data: dict) -> bytes:
     for d in data["dishes"]:
         if pdf.get_y() > 262:
             pdf.add_page()
-        pdf.set_fill_color(*CAT_COLORS[d["category"]])
+        pdf.set_fill_color(*CAT_COLORS.get(d["category"], DARK))
         pdf.set_text_color(255, 255, 255)
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 7, _clip(pdf, f"  {CATEGORY_LABELS[d['category']].upper()} - {d['dish_name']}  ({d['count']})", 176),
+        pdf.cell(0, 7, _clip(pdf, f"  {CATEGORY_LABELS.get(d['category'], d['category']).upper()} - {d['dish_name']}  ({d['count']})", 176),
                  fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_text_color(*DARK)
         pdf.set_font("Helvetica", "", 9.5)
@@ -484,7 +494,7 @@ def printer_test_pdf() -> bytes:
 
     title("2. Cores")
     colors = [("Ciano", (0, 163, 224)), ("Magenta", (230, 0, 126)), ("Amarelo", (255, 237, 0)), ("Preto", (0, 0, 0)),
-              ("Carne", CAT_COLORS["carne"]), ("Peixe", CAT_COLORS["peixe"]), ("Vegan", CAT_COLORS["vegan"]), ("Marca", ACCENT)]
+              ("Carne", CAT_COLORS["carne"]), ("Peixe", CAT_COLORS["peixe"]), ("Vegan", CAT_COLORS["vegan"]), ("Dieta", CAT_COLORS["dieta"])]
     y = pdf.get_y()
     for i, (name, rgb) in enumerate(colors):
         x = 15 + (i % 4) * 45

@@ -37,17 +37,18 @@ PDF_DIR = DATA_DIR / "pdfs"
 
 # Fuso horário e regras de negócio
 TIMEZONE = _env("APP_TIMEZONE", "Europe/Lisbon")
-# Hora limite dos pedidos: 14h30 do dia útil anterior ao almoço (ex.: almoço de segunda → sexta às 14h30).
-# Nota: a antiga variável ORDER_DEADLINE_HOUR (18h00) deixou de ser usada.
+# Hora limite dos pedidos: 15h00 do dia útil anterior ao almoço (ex.: almoço de segunda → sexta às 15h00).
+# Notas: a antiga variável ORDER_DEADLINE_HOUR (18h00) deixou de ser usada; o valor antigo 14:30 no .env
+# é atualizado para 15:00 pelo instalador quando se instala uma versão nova.
 def _deadline_time() -> tuple[int, int]:
-    raw = _env("ORDER_DEADLINE_TIME", "14:30").replace("h", ":")
+    raw = _env("ORDER_DEADLINE_TIME", "15:00").replace("h", ":")
     try:
         hour, minute = (int(x) for x in (raw.split(":") + ["0"])[:2])
         if 0 <= hour <= 23 and 0 <= minute <= 59:
             return hour, minute
     except ValueError:
         pass
-    return 14, 30
+    return 15, 0
 
 
 ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE = _deadline_time()

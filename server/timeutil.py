@@ -1,7 +1,14 @@
-"""Datas, horas e a regra do prazo das 18h00 (sempre no fuso de Lisboa)."""
+"""Datas, horas, feriados e a regra do prazo (sempre no fuso de Lisboa).
+
+Só há almoços de segunda a sexta-feira, exceto feriados (nacionais + os que a Administração acrescentar).
+O prazo para pedir é às 15h00 (configurável) do dia útil anterior ao almoço.
+"""
 from __future__ import annotations
 
+import json
+import time as _time
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 from . import config
@@ -26,18 +33,131 @@ def parse_date(value: str) -> date:
     return date.fromisoformat(value)
 
 
+# =========================================================================== feriados
+
+def easter(year: int) -> date:
+    """Domingo de Páscoa (calendário gregoriano)."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return date(year, month, day)
+
+
+@lru_cache(maxsize=64)
+def national_holidays(year: int) -> dict[date, str]:
+    """Feriados nacionais obrigatórios em Portugal."""
+    e = easter(year)
+    return {
+        date(year, 1, 1): "Ano Novo",
+        e - timedelta(days=2): "Sexta-feira Santa",
+        e: "Páscoa",
+        date(year, 4, 25): "Dia da Liberdade",
+        date(year, 5, 1): "Dia do Trabalhador",
+        e + timedelta(days=60): "Corpo de Deus",
+        date(year, 6, 10): "Dia de Portugal",
+        date(year, 8, 15): "Assunção de Nossa Senhora",
+        date(year, 10, 5): "Implantação da República",
+        date(year, 11, 1): "Dia de Todos-os-Santos",
+        date(year, 12, 1): "Restauração da Independência",
+        date(year, 12, 8): "Imaculada Conceição",
+        date(year, 12, 25): "Natal",
+    }
+
+
+# Feriados acrescentados na Administração (municipal, Carnaval, pontes…), guardados na tabela settings.
+#   extra_holidays  = JSON [{"date": "2026-06-13", "name": "Santo António"} | {"date": "06-13", ...}]
+#                     "MM-DD" repete todos os anos; "AAAA-MM-DD" é só nesse dia
+#   holiday_carnaval = "1" para não haver almoço na terça-feira de Carnaval
+_extra_cache: dict = {"at": 0.0, "items": [], "carnaval": False}
+
+
+def invalidate_holidays() -> None:
+    _extra_cache["at"] = 0.0
+
+
+def _extras() -> tuple[list[dict], bool]:
+    if _time.monotonic() - _extra_cache["at"] > 30:
+        items, carnaval = [], False
+        try:
+            from . import db
+            with db.session() as conn:
+                rows = {r["key"]: r["value"] for r in conn.execute(
+                    "SELECT key, value FROM settings WHERE key IN ('extra_holidays','holiday_carnaval')").fetchall()}
+            items = json.loads(rows.get("extra_holidays") or "[]")
+            carnaval = rows.get("holiday_carnaval") == "1"
+        except Exception:  # base de dados ainda não criada, ou valor inválido
+            pass
+        _extra_cache.update(at=_time.monotonic(), items=items, carnaval=carnaval)
+    return _extra_cache["items"], _extra_cache["carnaval"]
+
+
+def holidays(year: int) -> dict[date, str]:
+    result = dict(national_holidays(year))
+    items, carnaval = _extras()
+    if carnaval:
+        result.setdefault(easter(year) - timedelta(days=47), "Carnaval")
+    for item in items:
+        raw, name = str(item.get("date", "")), str(item.get("name") or "Feriado")
+        try:
+            d = date.fromisoformat(f"{year}-{raw}") if len(raw) == 5 else date.fromisoformat(raw)
+        except ValueError:
+            continue
+        if d.year == year:
+            result.setdefault(d, name)
+    return result
+
+
+def holiday_name(d: date) -> str:
+    return holidays(d.year).get(d, "")
+
+
+def is_meal_day(d: date) -> bool:
+    """Há almoço neste dia? (segunda a sexta-feira e não feriado)"""
+    return d.weekday() < 5 and not holiday_name(d)
+
+
+def no_meal_reason(d: date) -> str:
+    """Texto a explicar porque não há almoço (vazio se houver)."""
+    if d.weekday() == 5:
+        return "Ao sábado não há almoços."
+    if d.weekday() == 6:
+        return "Ao domingo não há almoços."
+    name = holiday_name(d)
+    return f"Dia {d.day} de {MONTHS[d.month - 1]} é feriado ({name}): não há almoços." if name else ""
+
+
+def next_meal_day(after: date | None = None) -> date:
+    d = (after or today()) + timedelta(days=1)
+    for _ in range(40):
+        if is_meal_day(d):
+            return d
+        d += timedelta(days=1)
+    return d
+
+
+# =========================================================================== prazo dos pedidos
+
 def deadline_for(meal_date: date) -> datetime:
-    """Prazo: 14h30 (configurável) do dia útil anterior à refeição.
-    Ex.: almoço de terça → segunda às 14h30; almoço de segunda (ou sábado/domingo) → sexta às 14h30."""
+    """Prazo: 15h00 (configurável) do dia útil anterior à refeição — salta fins de semana e feriados.
+    Ex.: almoço de terça → segunda às 15h00; almoço de segunda → sexta às 15h00."""
     previous = meal_date - timedelta(days=1)
     if config.DEADLINE_WEEKDAYS_ONLY:
-        while previous.weekday() >= 5:  # 5 = sábado, 6 = domingo
+        for _ in range(40):
+            if is_meal_day(previous):
+                break
             previous -= timedelta(days=1)
     return datetime.combine(previous, time(config.ORDER_DEADLINE_HOUR, config.ORDER_DEADLINE_MINUTE), tzinfo=TZ)
 
 
 def orders_open(meal_date: date, at: datetime | None = None) -> bool:
-    return (at or now()) < deadline_for(meal_date)
+    return is_meal_day(meal_date) and (at or now()) < deadline_for(meal_date)
 
 
 def iso_now() -> str:

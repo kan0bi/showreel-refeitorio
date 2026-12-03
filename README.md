@@ -1,8 +1,16 @@
 # SHOWREEL REFEITORIO
 
 Aplicação web progressiva (PWA) para reservas de almoço no refeitório:
-a cozinha publica a ementa (Carne, Peixe, Vegan), os colaboradores escolhem o prato até às **14h30 do dia útil anterior** (almoço de segunda → sexta às 14h30),
+a cozinha publica a ementa (2 pratos de Carne, 1 de Peixe, 1 Vegan e 1 de Dieta), os colaboradores escolhem o prato até às **15h00 do dia útil anterior** (almoço de segunda → sexta às 15h00),
 confirmam a presença no próprio dia e a cozinha acompanha os confirmados em tempo real, com PDF final, impressão A4 e envio por email.
+
+Só há almoços **de segunda a sexta-feira**, nunca ao sábado nem ao domingo, e **nunca nos feriados**
+(nacionais, calculados automaticamente, e os que a Administração acrescentar, como o feriado municipal).
+
+> **Atualizações não apagam nada.** Os dados (contas, ementas, reservas, definições, fotografias de perfil) ficam em `data/`
+> e a base de dados só é alterada acrescentando — nunca apagando. Antes de qualquer mudança de estrutura, a app faz uma cópia
+> completa em `data/backups/`, e o instalador faz outra em `/var/backups/refeitorio` e confirma no fim que o número de contas,
+> pedidos e ementas não diminuiu. Teste: `python tests/migration_test.py`.
 
 ---
 
@@ -13,7 +21,8 @@ confirmam a presença no próprio dia e a cozinha acompanha os confirmados em te
 2. O browser abre sozinho em **http://localhost:8000**. Se não abrir, escreva esse endereço no Chrome/Edge.
 3. No ecrã de entrada há uma caixa **Modo de teste** com dois botões: *Entrar como colaborador* e *Entrar como cozinha*.
    Contas fictícias: colaborador `ana@exemplo.pt` / `demo1234` · cozinha `cozinha` / `demo` (ou `rui@exemplo.pt` / `demo1234`)
-   · administração `administrador` / `demo` (pode também criar contas novas).
+   · administração `administrador` / `demo` · administrador que também faz pedidos `admin@exemplo.pt` / `demo1234`
+   (pode também criar contas novas).
 4. Para ver os dois lados ao mesmo tempo, abra uma **janela anónima** (Ctrl+Shift+N) e entre lá com o outro perfil.
 5. Para terminar, feche a janela preta. Os dados de teste recomeçam do zero a cada arranque e **nenhum email é enviado**
    (os PDFs dos pedidos ficam na pasta `data-demo/pdfs`).
@@ -37,21 +46,31 @@ e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só
 
 **Fluxo**
 
-1. **Cozinha** entra com `ADMIN_USER`/`ADMIN_PASS` (do `.env`) → *Ementas* → escolhe a data (por omissão, amanhã) e publica os pratos das 3 categorias (todas obrigatórias; pode haver vários pratos por categoria).
+1. **Cozinha** entra com `ADMIN_USER`/`ADMIN_PASS` (do `.env`) → *Ementas* → escolhe a data (por omissão, o próximo dia com almoço) e publica a ementa:
+   **2 pratos de Carne** (o 2.º é opcional), **1 de Peixe**, **1 Vegan** e **1 de Dieta** (todas as categorias obrigatórias).
+   Só é possível publicar ementas de segunda a sexta-feira que não sejam feriado; ao escolher outro dia, a app explica porquê e sugere o próximo dia útil.
 2. **Colaborador** cria conta (nome, email, palavra-passe) → vê a ementa de amanhã → toca no prato → *Confirmar escolha*.
    O servidor gera logo um **PDF do pedido** (nome, data da refeição, categoria, prato, hora do registo), guarda uma cópia em `data/pdfs/pedidos/` e envia-o por email para `KITCHEN_EMAIL`.
-   Pode alterar ou cancelar até às 14h30 do dia útil anterior; depois disso o servidor recusa e a app mostra: *"O prazo para pedidos e alterações encerrou às 14h30 de …"*. Na mesma hora a **lista de pedidos** do dia fica fechada e é **enviada automaticamente** à cozinha (PDF organizado por prato, por empresa e nominal; também no separador *Lista de pedidos*, para imprimir em A4). Hora configurável no `.env` (`ORDER_DEADLINE_TIME=14:30`, `DEADLINE_WEEKDAYS_ONLY=true`, `AUTO_ORDERS_LIST=true`). (A regra é verificada **no servidor**, com o fuso horário de Lisboa.)
+   Pode alterar ou cancelar até às 15h00 do dia útil anterior (salta fins de semana e feriados: almoço de segunda → sexta às 15h00; almoço a seguir a um feriado → dia útil antes do feriado); depois disso o servidor recusa e a app mostra: *"O prazo para pedidos e alterações encerrou às 15h00 de …"*. Na mesma hora a **lista de pedidos** do dia fica fechada, é **impressa de imediato na impressora da rede predefinida** e é **enviada automaticamente** por email à cozinha (PDF organizado por prato, por empresa e nominal; também no separador *Lista de pedidos*, para imprimir em A4). Hora configurável no `.env` (`ORDER_DEADLINE_TIME=15:00`, `DEADLINE_WEEKDAYS_ONLY=true`, `AUTO_ORDERS_LIST=true`). (A regra é verificada **no servidor**, com o fuso horário de Lisboa.)
 3. **No dia do almoço** o colaborador abre a app e toca no botão verde **CONFIRMAR O MEU ALMOÇO**.
-4. **Cozinha** → *Confirmados hoje*: contadores Carne/Peixe/Vegan/Total e listas atualizadas a cada 5 segundos.
+4. **Cozinha** → *Confirmados hoje*: contadores Carne/Peixe/Vegan/Dieta/Total e listas (com a fotografia ou o emoji de cada pessoa) atualizadas a cada 5 segundos.
    Botões: **Gerar PDF final**, **Imprimir (A4)** (abre o diálogo de impressão com layout A4) e **Enviar PDF por email**.
 
 ### Três acessos
 
 | Acesso | Como entra | O que faz |
 |---|---|---|
-| **Colaborador** | cria conta no ecrã inicial (ou é criado pela Administração) | indica a empresa (Nova Imagem, Showreel ou Light Film), escolhe o prato, altera/cancela até às 14h30 do dia útil anterior, confirma o almoço no dia |
-| **Cozinha** | «Acesso da cozinha» com `ADMIN_USER`/`ADMIN_PASS` do `.env` **ou** com uma conta de cozinha criada pela Administração (email + palavra-passe) | ementas, confirmados em tempo real, PDF final, impressão A4, email |
+| **Colaborador** | cria conta no ecrã inicial (ou é criado pela Administração) | indica a empresa (Nova Imagem, Showreel ou Light Film), escolhe o prato, altera/cancela até às 15h00 do dia útil anterior, confirma o almoço no dia; em **O meu perfil** põe uma **fotografia** ou um **emoji** |
+| **Cozinha** | «Acesso da cozinha» com `ADMIN_USER`/`ADMIN_PASS` do `.env` **ou** com uma conta de cozinha criada pela Administração (email + palavra-passe), **que só fica ativa depois de a pessoa confirmar o email** no link que recebe | ementas, confirmados em tempo real, PDF final, impressão A4, email |
 | **Administração** | link «Administração» com credenciais **confirmadas por email** (ou, opcionalmente, `SYSADMIN_USER`/`SYSADMIN_PASS` do `.env`) | tudo o que a cozinha faz **e ainda**: |
+
+**Administradores também almoçam:** as contas de Administração (confirmadas por email) podem **pedir e confirmar as suas
+refeições** com as mesmas credenciais — no separador **«🍽️ O meu almoço»** da Administração, ou entrando diretamente no ecrã
+inicial (Entrar) com o email e a palavra-passe. As credenciais iniciais (`administrador`) não fazem pedidos.
+
+**Contas da cozinha confirmadas por email:** ao criar uma conta do tipo «Cozinha» em *Administração → Contas*, a pessoa recebe
+um email com um link (válido 48 h). Até o abrir, não consegue entrar; no ecrã «Acesso da cozinha» pode pedir um novo email.
+As contas da cozinha que já existiam antes desta versão continuam a funcionar sem mudanças.
 
 **Credenciais de Administração (confirmação por email)**
 1. **Credenciais iniciais.** No primeiro arranque, o servidor gera uma palavra-passe inicial para o utilizador **`administrador`**.
@@ -72,7 +91,7 @@ e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só
 6. O envio de email (SMTP) tem de estar configurado. Em `APP_URL` pode indicar o endereço público usado nos links
    (ex.: `https://refeitorio.empresa.pt`).
 
-A **Administração** tem 4 separadores:
+A **Administração** tem 5 separadores (e ainda «Painel da cozinha» e «O meu almoço»):
 - **Listas de refeições** — escolhe um período (atalhos: hoje, amanhã, esta semana, próxima semana, este mês, mês passado),
   filtra por categoria, colaborador e presença; vê o resumo por dia, os totais por prato e o detalhe;
   imprime em A4, descarrega PDF ou Excel (CSV) e envia por email.
@@ -84,10 +103,14 @@ A **Administração** tem 4 separadores:
   - **Procurar impressoras** na rede do servidor (ex.: `192.168.1.0/24`) ou **adicionar pelo endereço IP**. A ligação pode ser
     **IPP** (porta 631, recomendada; lê o nome e o modelo e indica se a impressora aceita PDF) ou **RAW/JetDirect** (porta 9100).
   - Pode marcar uma impressora como **predefinida**, **imprimir uma página de teste** a partir do servidor, ou removê-la.
-  - Opção **«Imprimir automaticamente a lista de pedidos quando o prazo fecha»**.
+  - Opção **«Imprimir de imediato a lista de pedidos quando os pedidos fecham (às 15h00)»** — ligada por omissão: às 15h00
+    a lista sai sozinha na impressora predefinida (antes do envio por email, e mesmo que o email falhe).
   - A cozinha tem o botão **«🖨️ Impressora da rede»** em *Confirmados* e em *Lista de pedidos*: imprime diretamente, sem
     diálogo. Se houver várias impressoras, pergunta qual quer usar.
   - Continuam os testes feitos a partir do browser: página A4, PDF, talão de 80 mm e relatório real de hoje.
+- **Feriados** — mostra os feriados nacionais do ano (Ano Novo, Sexta-feira Santa, Páscoa, 25 de Abril, 1 de Maio, Corpo de Deus,
+  10 de Junho, 15 de Agosto, 5 de Outubro, 1 de Novembro, 1, 8 e 25 de Dezembro) e permite **acrescentar** outros dias sem almoços
+  (feriado municipal — pode repetir todos os anos —, pontes, …) e a **terça-feira de Carnaval**.
 
   > A impressão direta envia o PDF tal como está. Use IPP sempre que possível. Pela porta 9100, só funciona em impressoras
   > que aceitam PDF diretamente; se a página de teste não sair, use IPP ou o botão «Imprimir (A4)», que abre o diálogo do browser.
@@ -118,7 +141,7 @@ showreel-refeitorio/
 │   ├── orderlist.py           lista de pedidos para a cozinha (fecha e envia sozinha no prazo)
 │   ├── settings.py            conta de envio e emails de destino (app ou .env)
 │   ├── security.py            palavras-passe, sessões, limite de tentativas
-│   ├── timeutil.py            datas em português e prazo das 14h30 (dias úteis)
+│   ├── timeutil.py            datas em português, feriados e prazo das 15h00 (dias úteis)
 │   ├── pdfs.py                PDF do pedido e PDF final de confirmados
 │   └── mailer.py              envio SMTP
 ├── static/
@@ -154,6 +177,8 @@ showreel-refeitorio/
 | GET | `/cozinha/imprimir?data=AAAA-MM-DD` (página A4 com diálogo de impressão) | cozinha |
 | GET · POST | `/api/admin/orders-list[/{data}]` (+ `/pdf`) · `/api/admin/orders-list/{data}/email` · GET `/cozinha/lista-pedidos?data=` (A4) | cozinha |
 | PUT | `/api/me/company` (empresa do colaborador) | colaborador |
+| PUT / DELETE · PUT · GET | `/api/me/avatar` (fotografia) · `/api/me/emoji` · `/avatar/{id}` | colaborador / Administração |
+| GET / POST / DELETE · PUT | `/api/sys/holidays[/{data}]` · `/api/sys/holidays/settings` (Carnaval) | Administração |
 | POST | `/api/admin/orders/{id}/resend`, `/api/admin/test-email` | cozinha |
 | GET / DELETE | `/api/admin/users[/{id}]` | cozinha |
 | POST | `/api/auth/sysadmin-login` · `/api/auth/sysadmin-register` · `/api/auth/resend-confirmation` · GET `/api/auth/sysadmin-setup` | Administração |
@@ -225,7 +250,14 @@ O instalador também:
 
 **Atualizar para uma versão nova:** volte a correr o mesmo comando no Proxmox e escolha **«Atualizar»**
 (ou, dentro do contentor, `bash /opt/showreel-refeitorio/instalar-proxmox.sh`). Faz uma cópia de segurança,
-copia os ficheiros novos e reinicia a aplicação; os dados e o `.env` são mantidos.
+copia os ficheiros novos e reinicia a aplicação; os dados e o `.env` são mantidos. Em pormenor:
+1. copia a base de dados para `/var/backups/refeitorio/antes-da-atualizacao-<data>.db` (se a cópia falhar, a atualização é cancelada);
+2. substitui só os ficheiros da aplicação — a pasta `data/` e o `.env` nunca são tocados;
+3. no arranque, a app atualiza a estrutura da base de dados só acrescentando (com outra cópia em `data/backups/`);
+4. no fim confirma que o número de contas, pedidos e ementas não diminuiu e mostra-o no ecrã.
+
+Se o `.env` ainda tiver o prazo antigo `ORDER_DEADLINE_TIME=14:30`, a atualização muda-o para `15:00`
+(qualquer outro valor que tenha escolhido é mantido).
 
 **Mudar a configuração depois:** dentro do contentor (`pct enter <CT ID>`):
 `bash /opt/showreel-refeitorio/deploy/instalar.sh --reconfigurar`. Para correr sem Docker: `MODE=nativo` antes do comando.
@@ -316,5 +348,6 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt   # Windows: .
 cp .env.example .env
 python main.py                    # http://localhost:8000
 python tests/smoke_test.py        # teste completo do fluxo
+python tests/migration_test.py    # atualização de uma base de dados antiga sem perder dados
 python main.py --screenshot ecra.png [--perfil admin] [--size 520x900]
 ```

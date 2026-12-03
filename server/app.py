@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
 import logging
 import re
@@ -16,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import config, db, mailer, orderlist, pdfs, printers, security, settings, timeutil, verify
-from .db import CATEGORIES, CATEGORY_LABELS
+from .db import CATEGORIES, CATEGORY_LABELS, CATEGORY_LIMITS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("refeitorio")
@@ -27,6 +28,10 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
+    # Versão 2: a lista de pedidos passa a ser impressa automaticamente às 15h00 (ativado uma única vez;
+    # depois disso respeita-se o que a Administração escolher).
+    if settings.get_raw().get("auto_print_v2") != "1":
+        settings.save({"auto_print_list": "1", "auto_print_v2": "1"})
     task = asyncio.create_task(orderlist.scheduler())
     if not config.ADMIN_PASS:
         log.warning("ADMIN_PASS não definido: o acesso da cozinha está desativado.")
@@ -66,16 +71,30 @@ def _session(request: Request) -> dict | None:
     return security.read_token(request.cookies.get(security.COOKIE_NAME))
 
 
+USER_FIELDS = ("u.id, u.name, u.email, u.company, u.role, u.avatar_emoji AS emoji, "
+               "(SELECT a.updated_at FROM user_avatars a WHERE a.user_id = u.id) AS avatar_at")
+
+
+def _diner(conn, data: dict | None) -> dict | None:
+    """Quem pode pedir refeições: colaboradores e também as contas de Administração (confirmadas por email)."""
+    if not data or not data.get("u") or data.get("r") not in ("user", "sysadmin"):
+        return None
+    role_sql = ("u.role = 'user'" if data.get("r") == "user"
+                else "u.role = 'sysadmin' AND u.email_verified = 1")
+    row = conn.execute(f"SELECT {USER_FIELDS} FROM users u WHERE u.id = ? AND u.active = 1 AND {role_sql}",
+                       (data.get("u"),)).fetchone()
+    return dict(row) if row else None
+
+
 def require_user(request: Request) -> dict:
     data = _session(request)
-    if not data or data.get("r") != "user":
+    if not data or data.get("r") not in ("user", "sysadmin") or not data.get("u"):
         raise HTTPException(401, "Sessão expirada. Inicie sessão novamente.")
     with db.session() as conn:
-        user = conn.execute("SELECT id, name, email, company FROM users WHERE id = ? AND role = 'user' AND active = 1",
-                            (data.get("u"),)).fetchone()
+        user = _diner(conn, data)
     if not user:
         raise HTTPException(401, "Conta não encontrada ou desativada. Inicie sessão novamente.")
-    return dict(user)
+    return user
 
 
 def _kitchen_account_ok(user_id: int | None) -> bool:
@@ -83,8 +102,8 @@ def _kitchen_account_ok(user_id: int | None) -> bool:
     if not user_id:
         return True  # credenciais do .env
     with db.session() as conn:
-        return bool(conn.execute("SELECT 1 FROM users WHERE id = ? AND role = 'kitchen' AND active = 1",
-                                 (user_id,)).fetchone())
+        return bool(conn.execute("SELECT 1 FROM users WHERE id = ? AND role = 'kitchen' AND active = 1 "
+                                 "AND email_verified = 1", (user_id,)).fetchone())
 
 
 def require_admin(request: Request) -> bool:
@@ -137,6 +156,9 @@ def _parse_date(value: str) -> date:
 
 
 def _deadline_message(meal: date) -> str:
+    reason = timeutil.no_meal_reason(meal)
+    if reason:
+        return reason
     dl = timeutil.deadline_for(meal)
     return (f"O prazo para pedidos e alterações encerrou às {dl.strftime('%Hh%M')} de "
             f"{timeutil.long_date(dl.date())}. Já não é possível reservar ou alterar o almoço de "
@@ -185,17 +207,21 @@ class MenuIn(BaseModel):
 @app.get("/api/session")
 def get_session(request: Request):
     data = _session(request)
+    today = timeutil.today()
     base = {"deadline_hour": config.ORDER_DEADLINE_HOUR, "deadline_label": config.ORDER_DEADLINE_LABEL,
             "deadline_weekdays": config.DEADLINE_WEEKDAYS_ONLY, "companies": list(config.COMPANIES),
+            "categories": [{"key": c, "label": CATEGORY_LABELS[c], "max": CATEGORY_LIMITS[c]} for c in CATEGORIES],
+            "today": today.isoformat(), "next_meal_day": timeutil.next_meal_day(today).isoformat(),
             "server_time": timeutil.iso_now(),
             "demo": config.DEMO_MODE}
     if data and data.get("r") == "sysadmin" and _sysadmin_account_ok(data.get("u")):
-        name, uid = "Administrador", data.get("u")
+        uid = data.get("u")
+        user = {"name": "Administrador", "id": uid}
         if uid:
             with db.session() as conn:
-                row = conn.execute("SELECT name FROM users WHERE id = ?", (uid,)).fetchone()
-            name = row["name"] if row else name
-        return {**base, "role": "sysadmin", "user": {"name": name, "id": uid},
+                user = _diner(conn, data) or user
+        # as contas de Administração (confirmadas) também podem pedir e confirmar refeições
+        return {**base, "role": "sysadmin", "user": user, "can_order": bool(uid),
                 "initial": not uid and not config.DEMO_MODE}
     if data and data.get("r") == "admin" and _kitchen_account_ok(data.get("u")):
         name = "Cozinha"
@@ -206,10 +232,9 @@ def get_session(request: Request):
         return {**base, "role": "admin", "user": {"name": name}}
     if data and data.get("r") == "user":
         with db.session() as conn:
-            user = conn.execute("SELECT id, name, email, company FROM users WHERE id = ? AND role = 'user' AND active = 1",
-                                (data.get("u"),)).fetchone()
+            user = _diner(conn, data)
         if user:
-            return {**base, "role": "user", "user": dict(user)}
+            return {**base, "role": "user", "user": user, "can_order": True}
     return {**base, "role": None, "user": None}
 
 
@@ -250,12 +275,18 @@ def login(body: LoginIn, request: Request, response: Response):
     security.clear_failures(ip)
     if user["role"] == "kitchen":
         raise HTTPException(403, "Esta conta é da cozinha: entre em «Acesso da cozinha».")
-    if user["role"] == "sysadmin":
-        raise HTTPException(403, "Esta conta é de Administração: entre em «Administração».")
     if not user["active"]:
         raise HTTPException(403, "Esta conta está desativada. Fale com a Administração.")
+    if user["role"] == "sysadmin":
+        # Administradores usam as mesmas credenciais para pedir e confirmar as suas refeições
+        if not user["email_verified"]:
+            return JSONResponse(status_code=403, content={
+                "detail": "Ainda não confirmou o seu email. Abra o link que lhe enviámos ou peça um novo email.",
+                "unverified": True, "email": user["email"]})
+        _set_session(response, "sysadmin", user["id"])
+        return {"ok": True, "role": "sysadmin", "user": {"id": user["id"], "name": user["name"], "email": user["email"]}}
     _set_session(response, "user", user["id"])
-    return {"ok": True, "user": {"id": user["id"], "name": user["name"], "email": user["email"]}}
+    return {"ok": True, "role": "user", "user": {"id": user["id"], "name": user["name"], "email": user["email"]}}
 
 
 @app.post("/api/auth/admin-login")
@@ -273,9 +304,13 @@ def admin_login(body: AdminLoginIn, request: Request, response: Response):
         user = conn.execute("SELECT * FROM users WHERE email = ? AND role = 'kitchen'",
                             (body.username.strip().lower(),)).fetchone()
     if user and security.verify_password(body.password, user["password_hash"]):
+        security.clear_failures(ip)
         if not user["active"]:
             raise HTTPException(403, "Esta conta da cozinha está desativada.")
-        security.clear_failures(ip)
+        if not user["email_verified"]:
+            return JSONResponse(status_code=403, content={
+                "detail": "Esta conta da cozinha ainda não foi confirmada. Abra o link que enviámos para o seu email "
+                          "ou peça um novo email.", "unverified": True, "email": user["email"]})
         _set_session(response, "admin", user["id"])
         return {"ok": True}
     security.register_failure(ip)
@@ -371,8 +406,8 @@ def resend_confirmation(body: EmailIn, request: Request):
         raise HTTPException(429, "Demasiadas tentativas. Aguarde alguns minutos.")
     security.register_failure(ip)  # limita reenvios repetidos
     with db.session() as conn:
-        user = conn.execute("SELECT id FROM users WHERE email = ? AND role = 'sysadmin' AND email_verified = 0",
-                            (body.email.strip().lower(),)).fetchone()
+        user = conn.execute("SELECT id FROM users WHERE email = ? AND role IN ('sysadmin','kitchen') "
+                            "AND email_verified = 0", (body.email.strip().lower(),)).fetchone()
     generic = {"ok": True, "sent": True, "link": None,
                "message": "Se existir uma conta por confirmar com este email, enviámos um novo link de confirmação."}
     if not user:
@@ -386,8 +421,10 @@ def resend_confirmation(body: EmailIn, request: Request):
 
 @app.get("/confirmar-email", response_class=HTMLResponse)
 def confirm_email(token: str = ""):
-    ok, message = verify.confirm(token)
+    ok, message, role = verify.confirm(token)
     icon, title = ("✅", "Email confirmado") if ok else ("⚠️", "Não foi possível confirmar")
+    href, label = (("/#/cozinha", "Ir para o painel da cozinha") if role == "kitchen"
+                   else ("/#/admin", "Ir para a Administração"))
     page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} — SHOWREEL REFEITORIO</title>
 <link rel="stylesheet" href="/static/css/styles.css"></head><body>
@@ -395,7 +432,7 @@ def confirm_email(token: str = ""):
 <div class="filmstrip"></div></header>
 <main class="container"><div class="auth-wrap"><div class="card center" style="margin-top:30px">
 <div style="font-size:3rem">{icon}</div><h1>{title}</h1><p>{html.escape(message)}</p>
-<a class="btn btn-accent btn-block" href="/#/admin">Ir para a Administração</a></div></div></main></body></html>"""
+<a class="btn btn-accent btn-block" href="{href}">{label}</a></div></div></main></body></html>"""
     return HTMLResponse(page, status_code=200 if ok else 400)
 
 
@@ -423,6 +460,80 @@ def set_company(body: CompanyIn, user: dict = Depends(require_user)):
     return {"ok": True, "message": f"Empresa guardada: {body.company}."}
 
 
+# --------------------------------------------------------------------------- perfil: fotografia e emoji
+
+class AvatarIn(BaseModel):
+    image: str          # "data:image/jpeg;base64,..." (a app reduz a imagem antes de enviar)
+
+
+class EmojiIn(BaseModel):
+    emoji: str = ""
+
+
+AVATAR_MAX_BYTES = 400 * 1024
+_IMAGE_TYPES = ((b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"), (b"GIF87a", "image/gif"),
+                (b"GIF89a", "image/gif"))
+
+
+def _image_type(data: bytes) -> str | None:
+    for magic, mime in _IMAGE_TYPES:
+        if data.startswith(magic):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+@app.put("/api/me/avatar")
+def set_avatar(body: AvatarIn, user: dict = Depends(require_user)):
+    raw = body.image.split(",", 1)[1] if body.image.startswith("data:") else body.image
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (ValueError, base64.binascii.Error):
+        raise HTTPException(400, "Imagem inválida.")
+    if len(data) > AVATAR_MAX_BYTES:
+        raise HTTPException(400, "A imagem é demasiado grande (máximo 400 KB).")
+    mime = _image_type(data)
+    if not mime:
+        raise HTTPException(400, "Formato não suportado. Use uma fotografia JPG, PNG, WEBP ou GIF.")
+    now_iso = timeutil.iso_now()
+    with db.session() as conn:
+        conn.execute("INSERT INTO user_avatars (user_id, mime, data, updated_at) VALUES (?,?,?,?) "
+                     "ON CONFLICT(user_id) DO UPDATE SET mime = excluded.mime, data = excluded.data, "
+                     "updated_at = excluded.updated_at", (user["id"], mime, data, now_iso))
+    return {"ok": True, "avatar_at": now_iso, "message": "Fotografia de perfil guardada."}
+
+
+@app.delete("/api/me/avatar")
+def delete_avatar(user: dict = Depends(require_user)):
+    with db.session() as conn:
+        conn.execute("DELETE FROM user_avatars WHERE user_id = ?", (user["id"],))
+    return {"ok": True, "message": "Fotografia removida."}
+
+
+@app.put("/api/me/emoji")
+def set_emoji(body: EmojiIn, user: dict = Depends(require_user)):
+    emoji = body.emoji.strip()
+    if len(emoji) > 16 or any(ch.isascii() and (ch.isalnum() or ch in "<>&\"'") for ch in emoji):
+        raise HTTPException(400, "Escolha um emoji (sem letras nem números).")
+    with db.session() as conn:
+        conn.execute("UPDATE users SET avatar_emoji = ? WHERE id = ?", (emoji, user["id"]))
+    return {"ok": True, "emoji": emoji, "message": "Emoji guardado." if emoji else "Emoji removido."}
+
+
+@app.get("/avatar/{user_id}")
+def avatar(user_id: int, request: Request):
+    """Fotografia de perfil (só para quem tem sessão iniciada)."""
+    if not _session(request):
+        raise HTTPException(401, "Inicie sessão.")
+    with db.session() as conn:
+        row = conn.execute("SELECT mime, data FROM user_avatars WHERE user_id = ?", (user_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Sem fotografia.")
+    return Response(bytes(row["data"]), media_type=row["mime"],
+                    headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
+
+
 @app.get("/api/me/overview")
 def overview(user: dict = Depends(require_user)):
     today = timeutil.today()
@@ -442,20 +553,23 @@ def overview(user: dict = Depends(require_user)):
                 "long_date": timeutil.long_date(meal),
                 "deadline": dl.isoformat(timespec="minutes"),
                 "deadline_label": f"{timeutil.WEEKDAYS[dl.weekday()]}, {dl.strftime('%d/%m')} às {dl.strftime('%Hh%M')}",
-                "open": now < dl,
-                "closed_message": None if now < dl else _deadline_message(meal),
+                "open": timeutil.orders_open(meal, now),
+                "closed_message": None if timeutil.orders_open(meal, now) else _deadline_message(meal),
                 "my_order": _order_for(conn, user["id"], r["meal_date"]),
             })
-    tomorrow = today + timedelta(days=1)
+    nxt = timeutil.next_meal_day(today)
     return {
         "user": user,
         "server_time": now.isoformat(timespec="seconds"),
         "today": today.isoformat(),
         "today_long": timeutil.long_date(today),
+        "today_meal_day": timeutil.is_meal_day(today),
+        "today_no_meal": timeutil.no_meal_reason(today),
         "today_order": today_order,
-        "tomorrow": tomorrow.isoformat(),
-        "tomorrow_long": timeutil.long_date(tomorrow),
-        "tomorrow_published": any(u["meal_date"] == tomorrow.isoformat() for u in upcoming),
+        # próximo dia com almoço (salta fins de semana e feriados)
+        "tomorrow": nxt.isoformat(),
+        "tomorrow_long": timeutil.long_date(nxt),
+        "tomorrow_published": any(u["meal_date"] == nxt.isoformat() for u in upcoming),
         "upcoming": upcoming,
     }
 
@@ -493,12 +607,12 @@ def process_order_email(order_id: int, action: str) -> None:
         try:
             mailer.send(
                 subject=f"[Refeitório] {action}: {order['user_name']} — {timeutil.short_date(meal)} — "
-                        f"{CATEGORY_LABELS[order['category']]}",
+                        f"{CATEGORY_LABELS.get(order['category'], order['category'])}",
                 body=(f"{action}\n\n"
                       f"Nome: {order['user_name']} <{order['user_email']}>\n"
                       f"Empresa: {order.get('company') or '—'}\n"
                       f"Data da refeição: {timeutil.long_date(meal)}\n"
-                      f"Categoria: {CATEGORY_LABELS[order['category']]}\n"
+                      f"Categoria: {CATEGORY_LABELS.get(order['category'], order['category'])}\n"
                       f"Prato: {order['dish_name']}\n"
                       f"Hora do registo: {timeutil.fmt_datetime(order['updated_at'])}\n\n"
                       "Segue em anexo o comprovativo em PDF.\n— SHOWREEL REFEITORIO"),
@@ -622,7 +736,9 @@ def admin_status(_: bool = Depends(require_admin)):
         "timezone": config.TIMEZONE,
         "users": users,
         "today": timeutil.today().isoformat(),
-        "tomorrow": (timeutil.today() + timedelta(days=1)).isoformat(),
+        "tomorrow": timeutil.next_meal_day().isoformat(),
+        "auto_print_list": orderlist.auto_print_enabled(),
+        "printers": len(printers.list_saved()),
         "server_time": timeutil.iso_now(),
     }
 
@@ -651,7 +767,9 @@ def admin_menu(meal_date: str, _: bool = Depends(require_admin)):
         menu = db.menu_with_dishes(conn, meal.isoformat())
         count = conn.execute("SELECT COUNT(*) FROM orders WHERE meal_date = ?", (meal.isoformat(),)).fetchone()[0]
     return {"menu": menu, "orders": count, "long_date": timeutil.long_date(meal),
-            "open": timeutil.orders_open(meal)}
+            "open": timeutil.orders_open(meal), "meal_day": timeutil.is_meal_day(meal),
+            "no_meal_reason": timeutil.no_meal_reason(meal),
+            "next_meal_day": timeutil.next_meal_day(meal - timedelta(days=1)).isoformat()}
 
 
 @app.put("/api/admin/menus/{meal_date}")
@@ -659,14 +777,19 @@ def save_menu(meal_date: str, body: MenuIn, _: bool = Depends(require_admin)):
     meal = _parse_date(meal_date)
     if meal < timeutil.today():
         raise HTTPException(400, "Não é possível alterar ementas de dias passados.")
+    if not timeutil.is_meal_day(meal):
+        raise HTTPException(400, timeutil.no_meal_reason(meal) + " As ementas são só de segunda a sexta-feira, "
+                                 "exceto feriados.")
     cleaned: dict[str, list[DishIn]] = {}
     for cat in CATEGORIES:
         items = [DishIn(id=d.id, name=" ".join(d.name.split())) for d in body.dishes.get(cat, [])]
         items = [d for d in items if d.name]
         if not items:
             raise HTTPException(400, f"A categoria {CATEGORY_LABELS[cat]} é obrigatória: indique pelo menos um prato.")
-        if len(items) > 10:
-            raise HTTPException(400, f"Máximo de 10 pratos na categoria {CATEGORY_LABELS[cat]}.")
+        limit = CATEGORY_LIMITS[cat]
+        if len(items) > limit:
+            raise HTTPException(400, f"A categoria {CATEGORY_LABELS[cat]} tem no máximo {limit} "
+                                     f"prato{'s' if limit > 1 else ''}.")
         if any(len(d.name) > 120 for d in items):
             raise HTTPException(400, "O nome de cada prato pode ter no máximo 120 caracteres.")
         cleaned[cat] = items
@@ -764,8 +887,8 @@ def report_email(meal_date: str, _: bool = Depends(require_admin)):
         sent_to = mailer.send(
             subject=f"[Refeitório] Almoços confirmados — {timeutil.short_date(meal)} ({totals['total']})",
             body=(f"Relatório de almoços confirmados de {timeutil.long_date(meal)}.\n\n"
-                  f"Carne: {totals['carne']}\nPeixe: {totals['peixe']}\nVegan: {totals['vegan']}\n"
-                  f"Total: {totals['total']}\n\nSegue o PDF em anexo.\n— SHOWREEL REFEITORIO"),
+                  + "".join(f"{CATEGORY_LABELS[c]}: {totals[c]}\n" for c in CATEGORIES)
+                  + f"Total: {totals['total']}\n\nSegue o PDF em anexo.\n— SHOWREEL REFEITORIO"),
             attachments=[(filename, data)], kind="reports",
         )
     except mailer.MailError as exc:
@@ -801,7 +924,8 @@ def test_email(_: bool = Depends(require_admin)):
 def admin_users(_: bool = Depends(require_admin)):
     with db.session() as conn:
         rows = conn.execute(
-            """SELECT u.id, u.name, u.email, u.company, u.created_at,
+            """SELECT u.id, u.name, u.email, u.company, u.created_at, u.avatar_emoji AS emoji,
+                      (SELECT a.updated_at FROM user_avatars a WHERE a.user_id = u.id) AS avatar_at,
                       (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders
                  FROM users u WHERE u.role = 'user' ORDER BY u.name COLLATE NOCASE""").fetchall()
     return {"users": [dict(r) for r in rows]}
@@ -826,7 +950,7 @@ def _next_meal_with_menu() -> str:
     closed = [d for d in future if not timeutil.orders_open(date.fromisoformat(d))]
     if closed:
         return closed[0]
-    return future[0] if future else (timeutil.today() + timedelta(days=1)).isoformat()
+    return future[0] if future else timeutil.next_meal_day().isoformat()
 
 
 @app.get("/api/admin/orders-list")
@@ -858,6 +982,16 @@ def orders_list_email(meal_date: str, _: bool = Depends(require_admin)):
     return {"ok": True, "message": f"Lista de pedidos enviada para {', '.join(sent)}."}
 
 
+def _total_boxes(t: dict) -> str:
+    """Caixas de totais das páginas de impressão (uma por categoria + total)."""
+    return ("".join(f"<div class='box {c}'><span>{CATEGORY_LABELS[c]}</span><b>{t.get(c, 0)}</b></div>" for c in CATEGORIES)
+            + f"<div class='box total'><span>Total</span><b>{t.get('total', 0)}</b></div>")
+
+
+def _cat_headers() -> str:
+    return "".join(f"<th>{CATEGORY_LABELS[c]}</th>" for c in CATEGORIES)
+
+
 @app.get("/cozinha/lista-pedidos", response_class=HTMLResponse)
 def orders_list_print(request: Request, data: str = ""):
     session = _session(request)
@@ -867,14 +1001,15 @@ def orders_list_print(request: Request, data: str = ""):
     e = html.escape
     t = d["totals"]
     dish_rows = "".join(
-        f"<tr><td><span class='cat {x['category']}'>{CATEGORY_LABELS[x['category']]}</span></td>"
+        f"<tr><td><span class='cat {x['category']}'>{CATEGORY_LABELS.get(x['category'], x['category'])}</span></td>"
         f"<td>{e(x['dish_name'])}</td><td class='qty'>{x['count']}</td></tr>" for x in d["dishes"]) \
         or "<tr><td colspan='3' class='empty'>Sem pedidos para este dia.</td></tr>"
     comp_rows = "".join(
-        f"<tr><td>{e(c['company'])}</td><td>{c['carne']}</td><td>{c['peixe']}</td><td>{c['vegan']}</td>"
-        f"<td><b>{c['total']}</b></td></tr>" for c in d["companies"]) or "<tr><td colspan='5' class='empty'>—</td></tr>"
+        f"<tr><td>{e(c['company'])}</td>" + "".join(f"<td>{c[k]}</td>" for k in CATEGORIES)
+        + f"<td><b>{c['total']}</b></td></tr>" for c in d["companies"]) \
+        or f"<tr><td colspan='{len(CATEGORIES) + 2}' class='empty'>—</td></tr>"
     groups = "".join(
-        f"<div class='group {x['category']}'><h3>{CATEGORY_LABELS[x['category']]} — {e(x['dish_name'])} "
+        f"<div class='group {x['category']}'><h3>{CATEGORY_LABELS.get(x['category'], x['category'])} — {e(x['dish_name'])} "
         f"<span>({x['count']})</span></h3><ul>"
         + "".join(f"<li>☐ {e(p['name'])} <small>{e(p['company'])}</small></li>"
                   for p in sorted(x["people"], key=lambda p: (p["company"], p["name"])))
@@ -885,20 +1020,19 @@ def orders_list_print(request: Request, data: str = ""):
 <title>Lista de pedidos — {e(d['long_date'])}</title><link rel="stylesheet" href="/static/css/print.css">
 <style>.qty{{font-weight:800;font-size:13pt;text-align:center}} .group{{break-inside:avoid;margin-bottom:8px}}
 .group h3{{color:#fff;padding:4px 8px;margin:10px 0 4px;font-size:11pt}} .group.carne h3{{background:#c0392b}}
-.group.peixe h3{{background:#1f6fb2}} .group.vegan h3{{background:#2e8b57}} .group ul{{columns:2;margin:0;padding-left:4px;list-style:none}}
+.group.peixe h3{{background:#1f6fb2}} .group.vegan h3{{background:#2e8b57}} .group.dieta h3{{background:#8e44ad}}
+.group ul{{columns:2;margin:0;padding-left:4px;list-style:none}}
 .group li{{padding:2px 0;font-size:10.5pt}} .group small{{color:#6e727c}}</style></head><body>
 <div class="toolbar no-print"><button onclick="window.print()">🖨️ Imprimir</button>
 <a href="/api/admin/orders-list/{d['meal_date']}/pdf?download=1">⬇️ PDF</a><button onclick="window.close()">Fechar</button></div>
 <main class="sheet">
 <header class="brand"><div><strong>SHOWREEL</strong> <span>REFEITORIO</span></div><small>Lista de pedidos para a cozinha</small></header>
 <h1>Lista de pedidos</h1><p class="date">{e(d['long_date'].capitalize())} · {estado} (prazo: {e(d['deadline_text'])})</p>
-<section class="totals"><div class="box carne"><span>Carne</span><b>{t['carne']}</b></div>
-<div class="box peixe"><span>Peixe</span><b>{t['peixe']}</b></div><div class="box vegan"><span>Vegan</span><b>{t['vegan']}</b></div>
-<div class="box total"><span>Total</span><b>{t['total']}</b></div></section>
+<section class="totals">{_total_boxes(t)}</section>
 <h2>1. Quantidades por prato</h2>
 <table><thead><tr><th>Categoria</th><th>Prato</th><th>Qtd.</th></tr></thead><tbody>{dish_rows}</tbody></table>
 <h2>2. Por empresa</h2>
-<table><thead><tr><th>Empresa</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th></tr></thead><tbody>{comp_rows}</tbody></table>
+<table><thead><tr><th>Empresa</th>{_cat_headers()}<th>Total</th></tr></thead><tbody>{comp_rows}</tbody></table>
 <h2>3. Lista nominal por prato</h2>{groups or "<p class='pending'>Sem pedidos.</p>"}
 <footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · SHOWREEL REFEITORIO</footer></main>
 <script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script></body></html>"""
@@ -954,7 +1088,7 @@ def print_view(request: Request, data: str = ""):
 
     rows = "".join(
         f"<tr><td>{i}</td><td>{e(o['user_name'])}</td><td>{e(o['company'] or '—')}</td>"
-        f"<td><span class='cat {o['category']}'>{CATEGORY_LABELS[o['category']]}</span></td>"
+        f"<td><span class='cat {o['category']}'>{CATEGORY_LABELS.get(o['category'], o['category'])}</span></td>"
         f"<td>{e(o['dish_name'])}</td><td>{timeutil.fmt_time(o['confirmed_at'])}</td></tr>"
         for i, o in enumerate(confirmed, start=1)
     ) or "<tr><td colspan='6' class='empty'>Ainda não há almoços confirmados para este dia.</td></tr>"
@@ -970,7 +1104,7 @@ def print_view(request: Request, data: str = ""):
 
     pending_html = ""
     if pending:
-        names = ", ".join(f"{e(o['user_name'])} ({CATEGORY_LABELS[o['category']]})" for o in pending)
+        names = ", ".join(f"{e(o['user_name'])} ({CATEGORY_LABELS.get(o['category'], o['category'])})" for o in pending)
         pending_html = f"<p class='pending'><strong>Reservas sem confirmação ({len(pending)}):</strong> {names}</p>"
 
     page = f"""<!doctype html>
@@ -989,12 +1123,7 @@ def print_view(request: Request, data: str = ""):
   <small>Relatório de almoços confirmados</small></header>
   <h1>Almoços confirmados</h1>
   <p class="date">{e(timeutil.long_date(meal).capitalize())}</p>
-  <section class="totals">
-    <div class="box carne"><span>Carne</span><b>{totals['carne']}</b></div>
-    <div class="box peixe"><span>Peixe</span><b>{totals['peixe']}</b></div>
-    <div class="box vegan"><span>Vegan</span><b>{totals['vegan']}</b></div>
-    <div class="box total"><span>Total</span><b>{totals['total']}</b></div>
-  </section>
+  <section class="totals">{_total_boxes(totals)}</section>
   <table><thead><tr><th>N.º</th><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Confirmou</th></tr></thead>
   <tbody>{rows}</tbody></table>
   <h2>Totais por categoria e prato</h2>

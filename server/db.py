@@ -1,14 +1,24 @@
 """Base de dados SQLite (ficheiro persistente em DATA_DIR)."""
 from __future__ import annotations
 
+import logging
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Iterator
 
 from . import config
 
-CATEGORIES = ("carne", "peixe", "vegan")
-CATEGORY_LABELS = {"carne": "Carne", "peixe": "Peixe", "vegan": "Vegan"}
+log = logging.getLogger("refeitorio.db")
+
+CATEGORIES = ("carne", "peixe", "vegan", "dieta")
+CATEGORY_LABELS = {"carne": "Carne", "peixe": "Peixe", "vegan": "Vegan", "dieta": "Dieta"}
+# Estrutura da ementa de cada dia: 2 pratos de carne, 1 de peixe, 1 vegan e 1 de dieta
+CATEGORY_LIMITS = {"carne": 2, "peixe": 1, "vegan": 1, "dieta": 1}
+# Ordem das categorias nas consultas SQL (ORDER BY ... )
+CATEGORY_ORDER_SQL = "CASE {col} WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 WHEN 'vegan' THEN 2 WHEN 'dieta' THEN 3 ELSE 9 END"
+# Versão do esquema da base de dados (PRAGMA user_version). Aumentar sempre que houver uma migração nova.
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -30,7 +40,7 @@ CREATE TABLE IF NOT EXISTS menus (
 CREATE TABLE IF NOT EXISTS dishes (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     menu_id   INTEGER NOT NULL REFERENCES menus(id) ON DELETE CASCADE,
-    category  TEXT    NOT NULL CHECK (category IN ('carne','peixe','vegan')),
+    category  TEXT    NOT NULL CHECK (category IN ('carne','peixe','vegan','dieta')),
     name      TEXT    NOT NULL,
     position  INTEGER NOT NULL DEFAULT 0
 );
@@ -68,6 +78,14 @@ CREATE TABLE IF NOT EXISTS email_recipients (
     active          INTEGER NOT NULL DEFAULT 1,
     created_at      TEXT    NOT NULL
 );
+
+-- Fotografia de perfil (pequena, já reduzida no telemóvel/browser)
+CREATE TABLE IF NOT EXISTS user_avatars (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    mime       TEXT    NOT NULL,
+    data       BLOB    NOT NULL,
+    updated_at TEXT    NOT NULL
+);
 """
 
 # Colunas acrescentadas em versões posteriores (migração automática de bases antigas)
@@ -79,6 +97,7 @@ MIGRATIONS = {
         ("verify_token", "TEXT NOT NULL DEFAULT ''"),         # hash do código enviado por email
         ("verify_expires", "TEXT NOT NULL DEFAULT ''"),
         ("company", "TEXT NOT NULL DEFAULT ''"),            # Nova Imagem / Showreel / Light Film
+        ("avatar_emoji", "TEXT NOT NULL DEFAULT ''"),       # emoji escolhido para o perfil
     ],
     "menus": [
         ("list_sent_at", "TEXT NOT NULL DEFAULT ''"),       # quando a lista de pedidos foi fechada/enviada
@@ -110,11 +129,66 @@ def session() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def backup_file(reason: str) -> str:
+    """Cópia completa e consistente da base de dados (data/backups/). Devolve o caminho."""
+    if not config.DB_PATH.exists():
+        return ""
+    folder = config.DATA_DIR / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"refeitorio-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{reason}.db"
+    src = sqlite3.connect(config.DB_PATH, timeout=30)
+    dst = sqlite3.connect(target)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    # guarda só as 20 cópias automáticas mais recentes
+    old = sorted(folder.glob("refeitorio-*-atualizacao-*.db"))
+    for f in old[:-20]:
+        f.unlink(missing_ok=True)
+    return str(target)
+
+
+def _rebuild_dishes(conn: sqlite3.Connection) -> None:
+    """Acrescenta a categoria Dieta à tabela dos pratos (o SQLite não deixa alterar um CHECK).
+    Copia todos os pratos tal como estão, com os mesmos números — as reservas continuam ligadas.
+    (Procedimento recomendado pelo SQLite: tabela nova → copiar → apagar a antiga → mudar o nome.)"""
+    conn.execute("DROP TABLE IF EXISTS dishes_nova")
+    conn.execute("""CREATE TABLE dishes_nova (
+        id        INTEGER PRIMARY KEY AUTOINCREMENT,
+        menu_id   INTEGER NOT NULL REFERENCES menus(id) ON DELETE CASCADE,
+        category  TEXT    NOT NULL CHECK (category IN ('carne','peixe','vegan','dieta')),
+        name      TEXT    NOT NULL,
+        position  INTEGER NOT NULL DEFAULT 0)""")
+    conn.execute("INSERT INTO dishes_nova (id, menu_id, category, name, position) "
+                 "SELECT id, menu_id, category, name, position FROM dishes")
+    before = conn.execute("SELECT COUNT(*) FROM dishes").fetchone()[0]
+    after = conn.execute("SELECT COUNT(*) FROM dishes_nova").fetchone()[0]
+    if before != after:
+        raise RuntimeError(f"cópia dos pratos incompleta ({after} de {before})")
+    conn.execute("DROP TABLE dishes")
+    conn.execute("ALTER TABLE dishes_nova RENAME TO dishes")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dishes_menu ON dishes(menu_id)")
+
+
 def init() -> None:
+    """Cria ou atualiza a base de dados SEM apagar nada.
+
+    Regras para versões novas: só se acrescentam tabelas/colunas; nunca se apagam dados.
+    Antes de qualquer alteração à estrutura é feita uma cópia completa em data/backups/."""
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     config.PDF_DIR.mkdir(parents=True, exist_ok=True)
+    existed = config.DB_PATH.exists() and config.DB_PATH.stat().st_size > 0
     conn = connect()
     try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if existed and tables and version < SCHEMA_VERSION:
+            conn.close()
+            path = backup_file(f"atualizacao-v{version}-para-v{SCHEMA_VERSION}")
+            log.warning("Base de dados a atualizar (v%s → v%s). Cópia de segurança: %s", version, SCHEMA_VERSION, path)
+            conn = connect()
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
         from . import printers  # tabela das impressoras de rede
@@ -124,6 +198,27 @@ def init() -> None:
             for name, ddl in columns:
                 if name not in existing:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+        conn.commit()
+
+        dishes_sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='dishes'").fetchone()[0]
+        if "'dieta'" not in dishes_sql:
+            # sem verificação de chaves estrangeiras durante a cópia, para as reservas não perderem o prato
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                _rebuild_dishes(conn)
+                problems = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if problems:
+                    raise RuntimeError(f"verificação das ligações falhou: {len(problems)} problema(s)")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.execute("PRAGMA foreign_keys = ON")
+            log.warning("Categoria «Dieta» acrescentada à base de dados (pratos e reservas mantidos).")
+        if version < SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()
     finally:
         conn.close()
@@ -139,7 +234,7 @@ def menu_with_dishes(conn: sqlite3.Connection, meal_date: str) -> dict | None:
     ).fetchall()
     dishes = {c: [] for c in CATEGORIES}
     for r in rows:
-        dishes[r["category"]].append({"id": r["id"], "name": r["name"]})
+        dishes.setdefault(r["category"], []).append({"id": r["id"], "name": r["name"]})
     return {
         "id": menu["id"],
         "meal_date": menu["meal_date"],
@@ -156,10 +251,11 @@ def day_orders(conn: sqlite3.Connection, meal_date: str) -> list[dict]:
         """
         SELECT o.id, o.meal_date, o.category, o.dish_name, o.created_at, o.updated_at,
                o.confirmed_at, o.email_status, o.email_error,
-               u.id AS user_id, u.name AS user_name, u.email AS user_email, u.company AS company
+               u.id AS user_id, u.name AS user_name, u.email AS user_email, u.company AS company,
+               u.avatar_emoji AS emoji, (SELECT a.updated_at FROM user_avatars a WHERE a.user_id = u.id) AS avatar_at
           FROM orders o JOIN users u ON u.id = o.user_id
          WHERE o.meal_date = ?
-         ORDER BY CASE o.category WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 ELSE 2 END,
+         ORDER BY """ + CATEGORY_ORDER_SQL.format(col="o.category") + """,
                   u.name COLLATE NOCASE
         """,
         (meal_date,),
