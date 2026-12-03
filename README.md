@@ -273,6 +273,13 @@ Os telemóveis só instalam uma PWA servida por **HTTPS**. Escolha uma opção:
 Os dados ficam todos em `./data` — reiniciar ou reconstruir o contentor **não** apaga nada.
 
 ### 3.8 Problemas comuns
+- **Erro do Docker no contentor LXC** — `OCI runtime create failed … open sysctl net.ipv4.ip_unprivileged_port_start file:
+  reopen fd 8: permission denied`: é um problema conhecido das versões recentes do Docker (runc/containerd) dentro de
+  contentores LXC sem privilégios do Proxmox. O instalador agora **testa o Docker antes de o usar** e, se ele não conseguir
+  correr contentores, **muda sozinho para o modo sem Docker** (serviço `refeitorio`), que funciona exatamente igual.
+  Se a instalação parou com este erro numa versão anterior do instalador: volte a correr o comando de instalação no Proxmox
+  e escolha **«Atualizar»** para o contentor criado — os dados e o `.env` são mantidos.
+  Para ver o estado no modo sem Docker: `systemctl status refeitorio` e `journalctl -u refeitorio -f`.
 - **Emails não chegam**: *Cozinha → Reservas* mostra o estado e o erro de cada envio; veja também `docker compose logs`.
   Microsoft 365/Gmail exigem SMTP autenticado ativo na conta / palavra-passe de aplicação.
   Sem SMTP configurado, os PDFs continuam a ser guardados em `data/pdfs/`.

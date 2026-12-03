@@ -157,24 +157,53 @@ APP_PORT="$(grep -E '^APP_PORT=' "$ENV_FILE" | cut -d= -f2 | tr -d "'\"" || true
 APP_PORT="${APP_PORT:-8080}"
 
 # ------------------------------------------------------------------ instalação
+# Se o Docker não conseguir correr contentores nesta máquina, muda sozinho para o modo sem Docker.
+docker_fallback() {
+  warn "$1"
+  [[ -n "${2:-}" ]] && printf '%s\n' "$2" | tail -n 3 | sed 's/^/      /'
+  if grep -qiE 'ip_unprivileged_port_start|reopen fd|apparmor|permission denied' <<<"${2:-}"; then
+    warn "É um problema conhecido do Docker dentro de contentores LXC do Proxmox (versões recentes do runc/containerd)."
+  fi
+  warn "A mudar automaticamente para o modo SEM Docker — a aplicação funciona exatamente igual."
+  (cd "$INSTALL_DIR" 2>/dev/null && docker compose down --remove-orphans >/dev/null 2>&1) || true
+  systemctl disable --now docker.socket docker containerd >/dev/null 2>&1 || true
+  MODE="nativo"
+}
+
 if [[ "$MODE" == "docker" ]]; then
   step "A instalar o Docker"
   if ! command -v docker >/dev/null 2>&1; then
-    curl -fsSL https://get.docker.com | sh >/dev/null
+    curl -fsSL https://get.docker.com | sh >/dev/null 2>&1 || true
   fi
   systemctl enable --now docker >/dev/null 2>&1 || true
-  docker compose version >/dev/null 2>&1 || die "O 'docker compose' não está disponível."
-  if ! docker info >/dev/null 2>&1; then
-    die "O Docker não arranca. Num contentor LXC ative 'nesting' e 'keyctl' (Options → Features) ou volte a correr com:  MODE=nativo bash deploy/instalar.sh"
+  if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+    docker_fallback "Não foi possível instalar o Docker / docker compose."
+  elif ! docker info >/dev/null 2>&1; then
+    docker_fallback "O serviço Docker não arranca nesta máquina."
+  else
+    ok "Docker $(docker --version | awk '{print $3}' | tr -d ,) instalado"
+    step "A testar se o Docker consegue correr contentores aqui"
+    if PROBE="$(docker run --rm hello-world 2>&1)"; then
+      ok "O Docker corre contentores normalmente"
+    else
+      docker_fallback "O Docker está instalado mas não consegue correr contentores neste sistema:" "$PROBE"
+    fi
   fi
-  ok "Docker $(docker --version | awk '{print $3}' | tr -d ,) pronto"
+fi
 
+if [[ "$MODE" == "docker" ]]; then
   step "A construir e arrancar a aplicação (pode demorar alguns minutos na primeira vez)"
   systemctl disable --now refeitorio >/dev/null 2>&1 || true
   cd "$INSTALL_DIR"
-  docker compose up -d --build --remove-orphans
-  ok "Contentor a correr"
-else
+  if OUT="$(docker compose up -d --build --remove-orphans 2>&1)"; then
+    ok "Contentor a correr"
+  else
+    docker_fallback "O contentor da aplicação não arrancou:" "$OUT"
+  fi
+  cd /
+fi
+
+if [[ "$MODE" == "nativo" ]]; then
   step "A instalar o Python e as bibliotecas"
   apt-get install -y -qq python3 python3-venv python3-pip >/dev/null
   id refeitorio >/dev/null 2>&1 || useradd --system --home "$INSTALL_DIR" --shell /usr/sbin/nologin refeitorio
