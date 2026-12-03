@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import db, mailer, pdfs, security, settings, timeutil, verify
+from . import config, db, mailer, pdfs, security, settings, timeutil, verify
 from .app import _session, require_sysadmin
 from .db import CATEGORIES, CATEGORY_LABELS, ROLE_LABELS, ROLES
 
@@ -28,6 +28,7 @@ class UserIn(BaseModel):
     role: str = "user"
     password: str | None = None
     active: bool = True
+    company: str = ""
 
 
 def _clean_user(body: UserIn, creating: bool) -> tuple[str, str]:
@@ -39,6 +40,10 @@ def _clean_user(body: UserIn, creating: bool) -> tuple[str, str]:
         raise HTTPException(400, "Indique um email válido.")
     if body.role not in ROLES:
         raise HTTPException(400, "Tipo de conta inválido.")
+    if body.company and body.company not in config.COMPANIES:
+        raise HTTPException(400, "Empresa inválida.")
+    if body.role == "user" and not body.company:
+        raise HTTPException(400, "Escolha a empresa do colaborador: " + ", ".join(config.COMPANIES) + ".")
     if creating and (not body.password or len(body.password) < 6):
         raise HTTPException(400, "A palavra-passe deve ter pelo menos 6 caracteres.")
     if body.password and len(body.password) < 6:
@@ -48,7 +53,7 @@ def _clean_user(body: UserIn, creating: bool) -> tuple[str, str]:
 
 @router.get("/api/sys/users")
 def list_users(role: str = "", _: bool = Depends(require_sysadmin)):
-    sql = """SELECT u.id, u.name, u.email, u.role, u.active, u.created_at, u.email_verified,
+    sql = """SELECT u.id, u.name, u.email, u.role, u.active, u.created_at, u.email_verified, u.company,
                     (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders
                FROM users u"""
     params: tuple = ()
@@ -86,10 +91,10 @@ def create_user(body: UserIn, request: Request, _: bool = Depends(require_sysadm
         if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
             raise HTTPException(409, "Já existe uma conta com este email.")
         user_id = conn.execute(
-            "INSERT INTO users (name, email, password_hash, created_at, role, active, email_verified) "
-            "VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO users (name, email, password_hash, created_at, role, active, email_verified, company) "
+            "VALUES (?,?,?,?,?,?,?,?)",
             (name, email, security.hash_password(body.password or ""), timeutil.iso_now(), body.role,
-             1 if body.active else 0, 0 if body.role == "sysadmin" else 1)).lastrowid
+             1 if body.active else 0, 0 if body.role == "sysadmin" else 1, body.company)).lastrowid
     if body.role == "sysadmin":
         result = _send_confirmation(request, user_id)
         return {"ok": True, **result,
@@ -111,8 +116,8 @@ def update_user(user_id: int, body: UserIn, request: Request, _: bool = Depends(
             raise HTTPException(409, "Já existe outra conta com este email.")
         if body.role == "sysadmin" and body.password and len(body.password) < 8:
             raise HTTPException(400, "A palavra-passe de Administração deve ter pelo menos 8 caracteres.")
-        conn.execute("UPDATE users SET name = ?, email = ?, role = ?, active = ? WHERE id = ?",
-                     (name, email, body.role, 1 if body.active else 0, user_id))
+        conn.execute("UPDATE users SET name = ?, email = ?, role = ?, active = ?, company = ? WHERE id = ?",
+                     (name, email, body.role, 1 if body.active else 0, body.company, user_id))
         if body.password:
             conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
                          (security.hash_password(body.password), user_id))
@@ -268,7 +273,7 @@ def send_test(body: TestMailIn, _: bool = Depends(require_sysadmin)):
 
 # =========================================================================== listas de refeições
 
-def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status: str) -> dict:
+def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status: str, company: str = "") -> dict:
     try:
         start, end = date.fromisoformat(dfrom), date.fromisoformat(dto)
     except ValueError:
@@ -278,7 +283,7 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
     if (end - start).days > 366:
         raise HTTPException(400, "Escolha um período de no máximo um ano.")
     sql = """SELECT o.id, o.meal_date, o.category, o.dish_name, o.created_at, o.updated_at, o.confirmed_at,
-                    u.id AS user_id, u.name AS user_name, u.email AS user_email
+                    u.id AS user_id, u.name AS user_name, u.email AS user_email, u.company AS company
                FROM orders o JOIN users u ON u.id = o.user_id
               WHERE o.meal_date BETWEEN ? AND ?"""
     params: list = [start.isoformat(), end.isoformat()]
@@ -288,6 +293,9 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
     if user_id:
         sql += " AND o.user_id = ?"
         params.append(user_id)
+    if company in config.COMPANIES:
+        sql += " AND u.company = ?"
+        params.append(company)
     if status == "confirmados":
         sql += " AND o.confirmed_at IS NOT NULL"
     elif status == "por_confirmar":
@@ -300,6 +308,7 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
 
     per_day: dict[str, dict] = {}
     per_dish: dict[tuple[str, str], int] = {}
+    per_company: dict[str, dict] = {}
     totals = {c: 0 for c in CATEGORIES}
     confirmed = 0
     for r in rows:
@@ -309,6 +318,10 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         d["total"] += 1
         totals[r["category"]] += 1
         per_dish[(r["category"], r["dish_name"])] = per_dish.get((r["category"], r["dish_name"]), 0) + 1
+        comp = per_company.setdefault(r["company"] or "Sem empresa",
+                                      {"company": r["company"] or "Sem empresa", **{c: 0 for c in CATEGORIES}, "total": 0})
+        comp[r["category"]] += 1
+        comp["total"] += 1
         if r["confirmed_at"]:
             d["confirmed"] += 1
             confirmed += 1
@@ -317,6 +330,8 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
     parts = [f"{timeutil.short_date(start)} a {timeutil.short_date(end)}"]
     if category in CATEGORIES:
         parts.append(CATEGORY_LABELS[category])
+    if company in config.COMPANIES:
+        parts.append(company)
     if who:
         parts.append(who["name"])
     parts.append({"confirmados": "só confirmados", "por_confirmar": "só por confirmar"}.get(status, "todas as reservas"))
@@ -326,6 +341,8 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         "per_day": list(per_day.values()),
         "per_dish": [{"category": c, "dish_name": n, "count": k}
                      for (c, n), k in sorted(per_dish.items(), key=lambda x: (CATEGORIES.index(x[0][0]), -x[1]))],
+        "per_company": sorted(per_company.values(), key=lambda c: (
+            config.COMPANIES.index(c["company"]) if c["company"] in config.COMPANIES else 99, c["company"])),
         "totals": {**totals, "total": len(rows), "confirmed": confirmed},
     }
 
@@ -340,6 +357,7 @@ def _list_args(request: Request) -> dict:
         "category": q.get("categoria") or "",
         "user_id": int(uid) if uid.isdigit() else None,
         "status": q.get("estado") or "",
+        "company": q.get("empresa") or "",
     }
 
 
@@ -360,10 +378,10 @@ def meals_pdf(request: Request, download: int = 0, _: bool = Depends(require_sys
 def _csv_bytes(data: dict) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
-    w.writerow(["Data", "Dia", "Nome", "Email", "Categoria", "Prato", "Registo", "Presença confirmada"])
+    w.writerow(["Data", "Dia", "Nome", "Empresa", "Email", "Categoria", "Prato", "Registo", "Presença confirmada"])
     for r in data["rows"]:
         w.writerow([timeutil.short_date(date.fromisoformat(r["meal_date"])), r["long_date"].split(",")[0],
-                    r["user_name"], r["user_email"], CATEGORY_LABELS[r["category"]], r["dish_name"],
+                    r["user_name"], r["company"], r["user_email"], CATEGORY_LABELS[r["category"]], r["dish_name"],
                     timeutil.fmt_datetime(r["updated_at"]), timeutil.fmt_datetime(r["confirmed_at"]) or "não"])
     return ("﻿" + buf.getvalue()).encode("utf-8")  # BOM para o Excel abrir os acentos corretamente
 
@@ -412,12 +430,15 @@ def print_list(request: Request):
         f"<td>{d['confirmed']}</td></tr>" for d in data["per_day"]) or \
         "<tr><td colspan='6' class='empty'>Sem refeições no período.</td></tr>"
     detail = "".join(
-        f"<tr><td>{timeutil.short_date(date.fromisoformat(r['meal_date']))}</td><td>{e(r['user_name'])}</td>"
+        f"<tr><td>{timeutil.short_date(date.fromisoformat(r['meal_date']))}</td><td>{e(r['user_name'])}</td><td>{e(r['company'] or '—')}</td>"
         f"<td><span class='cat {r['category']}'>{CATEGORY_LABELS[r['category']]}</span></td>"
         f"<td>{e(r['dish_name'])}</td><td>{'✓ ' + timeutil.fmt_time(r['confirmed_at']) if r['confirmed_at'] else '—'}</td></tr>"
-        for r in data["rows"]) or "<tr><td colspan='5' class='empty'>Sem refeições no período.</td></tr>"
+        for r in data["rows"]) or "<tr><td colspan='6' class='empty'>Sem refeições no período.</td></tr>"
     dishes = "".join(f"<li><span class='cat {d['category']}'>{CATEGORY_LABELS[d['category']]}</span> "
                      f"{d['count']} × {e(d['dish_name'])}</li>" for d in data["per_dish"]) or "<li>—</li>"
+    companies = "".join(f"<tr><td>{e(c['company'])}</td><td>{c['carne']}</td><td>{c['peixe']}</td><td>{c['vegan']}</td>"
+                        f"<td><b>{c['total']}</b></td></tr>" for c in data["per_company"]) \
+        or "<tr><td colspan='5' class='empty'>—</td></tr>"
     qs = urlencode({k: v for k, v in request.query_params.items()})
     page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -435,8 +456,10 @@ def print_list(request: Request):
 <table><thead><tr><th>Data</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th><th>Confirmadas</th></tr></thead>
 <tbody>{day_rows}</tbody></table>
 <h2>Totais por prato</h2><ul class="dishlist">{dishes}</ul>
+<h2>Por empresa</h2>
+<table><thead><tr><th>Empresa</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th></tr></thead><tbody>{companies}</tbody></table>
 <h2>Detalhe</h2>
-<table><thead><tr><th>Data</th><th>Nome</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
+<table><thead><tr><th>Data</th><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
 <tbody>{detail}</tbody></table>
 <footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · SHOWREEL REFEITORIO</footer></main>
 <script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script></body></html>"""

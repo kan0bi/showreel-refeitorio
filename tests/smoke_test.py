@@ -99,6 +99,7 @@ def main():
     work = tempfile.mkdtemp(prefix="refeitorio-test-")
     os.environ.update({
         "DATA_DIR": work, "ADMIN_USER": "cozinha", "ADMIN_PASS": "segredo", "SECRET_KEY": "teste",
+        "AUTO_ORDERS_LIST": "false",  # o envio automático é testado à parte, de forma controlada
         "SYSADMIN_USER": "administrador", "SYSADMIN_PASS": "mestre",
         "SMTP_HOST": "127.0.0.1", "SMTP_PORT": str(smtp_port), "SMTP_USER": "u", "SMTP_PASS": "p",
         "SMTP_SECURE": "false", "SMTP_STARTTLS": "false", "KITCHEN_EMAIL": "cozinha@exemplo.pt",
@@ -121,7 +122,7 @@ def main():
 
     today = timeutil.today()
     tomorrow = (today + timedelta(days=1)).isoformat()
-    later = (today + timedelta(days=2)).isoformat()
+    later = (today + timedelta(days=7)).isoformat()  # sempre com pedidos abertos
     menu = {"notes": "Sopa incluída", "dishes": {
         "carne": [{"name": "Bife grelhado"}], "peixe": [{"name": "Bacalhau à Brás"}], "vegan": [{"name": "Caril de grão"}]}}
 
@@ -137,9 +138,11 @@ def main():
     print("Colaborador")
     u = Client(base)
     check(u.call("GET", "/api/me/overview")[0] == 401, "sem sessão não vê ementas")
-    s, r = u.call("POST", "/api/auth/register", {"name": "Ana Teste", "email": "ana@exemplo.pt", "password": "123456"})
+    check(u.call("POST", "/api/auth/register", {"name": "Ana Teste", "email": "ana@exemplo.pt", "password": "123456"})[0] == 400, "registo sem empresa é recusado")
+    check(u.call("POST", "/api/auth/register", {"name": "Ana Teste", "email": "ana@exemplo.pt", "password": "123456", "company": "Outra"})[0] == 400, "empresa fora da lista é recusada")
+    s, r = u.call("POST", "/api/auth/register", {"name": "Ana Teste", "email": "ana@exemplo.pt", "password": "123456", "company": "Light Film"})
     check(s == 200, "registo de colaborador")
-    check(u.call("POST", "/api/auth/register", {"name": "Ana", "email": "ANA@exemplo.pt", "password": "123456"})[0] == 409, "email duplicado é recusado")
+    check(u.call("POST", "/api/auth/register", {"name": "Ana", "email": "ANA@exemplo.pt", "password": "123456", "company": "Showreel"})[0] == 409, "email duplicado é recusado")
     s, ov = u.call("GET", "/api/me/overview")
     check(s == 200 and len(ov["upcoming"]) == 2, "vê as ementas dos próximos dias")
     later_menu = next(x for x in ov["upcoming"] if x["meal_date"] == later)
@@ -198,7 +201,7 @@ def main():
     check(a.call("GET", f"/api/admin/day/{today.isoformat()}")[0] == 200, "administrador também abre o painel da cozinha")
     s, r = a.call("POST", "/api/sys/users", {"name": "Rui Chefe", "email": "rui@exemplo.pt", "password": "cozinha1", "role": "kitchen"})
     check(s == 200, "cria conta de cozinha")
-    s, r = a.call("POST", "/api/sys/users", {"name": "Bruno Novo", "email": "bruno@exemplo.pt", "password": "123456", "role": "user"})
+    s, r = a.call("POST", "/api/sys/users", {"name": "Bruno Novo", "email": "bruno@exemplo.pt", "password": "123456", "role": "user", "company": "Nova Imagem"})
     check(s == 200, "cria conta de colaborador")
     k2 = Client(base)
     check(k2.call("POST", "/api/auth/admin-login", {"username": "rui@exemplo.pt", "password": "cozinha1"})[0] == 200, "conta de cozinha entra no painel da cozinha")
@@ -206,7 +209,7 @@ def main():
     check(Client(base).call("POST", "/api/auth/login", {"email": "rui@exemplo.pt", "password": "cozinha1"})[0] == 403, "conta de cozinha não entra como colaborador")
     users = a.call("GET", "/api/sys/users")[1]["users"]
     bruno = next(x for x in users if x["email"] == "bruno@exemplo.pt")
-    check(a.call("PUT", f"/api/sys/users/{bruno['id']}", {"name": "Bruno Novo", "email": "bruno@exemplo.pt", "role": "user", "active": False})[0] == 200, "desativa conta")
+    check(a.call("PUT", f"/api/sys/users/{bruno['id']}", {"name": "Bruno Novo", "email": "bruno@exemplo.pt", "role": "user", "active": False, "company": "Nova Imagem"})[0] == 200, "desativa conta")
     check(Client(base).call("POST", "/api/auth/login", {"email": "bruno@exemplo.pt", "password": "123456"})[0] == 403, "conta desativada não entra")
     rui = next(x for x in users if x["email"] == "rui@exemplo.pt")
     a.call("PUT", f"/api/sys/users/{rui['id']}", {"name": "Rui Chefe", "email": "rui@exemplo.pt", "role": "kitchen", "active": False})
@@ -244,6 +247,35 @@ def main():
     check(s == 200 and b"80mm" in page, "teste de talão 80 mm")
     s, tp = a.call("GET", "/api/sys/printer-test.pdf")
     check(s == 200 and tp.startswith(b"%PDF"), "PDF de teste de impressora")
+    print("Prazo 14h30 em dias úteis, empresa e lista de pedidos da cozinha")
+    from datetime import date as _d
+    from server import config as _cfg, orderlist
+    dl = timeutil.deadline_for(_d(2026, 12, 7))  # segunda-feira
+    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-04 14:30", "almoço de segunda fecha na sexta às 14h30")
+    dl = timeutil.deadline_for(_d(2026, 12, 9))  # quarta-feira
+    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-08 14:30", "almoço de quarta fecha na terça às 14h30")
+    check(Client(base).call("GET", "/api/session")[1]["deadline_label"] == "14h30", "a app mostra o prazo das 14h30")
+    first_order_mail = next(m for m in RECEIVED if any((p.get_filename() or "").startswith("pedido-") for p in m.walk()))
+    check("Empresa: Light Film" in first_order_mail.get_payload()[0].get_payload(decode=True).decode("utf-8"), "email do pedido indica a empresa")
+    s, ol = k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")
+    check(s == 200 and ol["totals"]["total"] == 1 and ol["closed"], "lista de pedidos do dia (fechada)")
+    check(ol["companies"][0]["company"] == "Light Film" and ol["dishes"][0]["people"][0]["company"] == "Light Film", "lista organizada por prato e por empresa")
+    s, olpdf = k.call("GET", f"/api/admin/orders-list/{today.isoformat()}/pdf")
+    check(s == 200 and olpdf.startswith(b"%PDF"), "lista de pedidos em PDF")
+    s, page = k.call("GET", f"/cozinha/lista-pedidos?data={today.isoformat()}")
+    check(s == 200 and b"Light Film" in page and b"window.print" in page, "lista de pedidos pronta a imprimir (A4)")
+    check(Client(base).call("GET", f"/api/admin/orders-list/{today.isoformat()}")[0] == 401, "lista de pedidos só para a cozinha")
+    before = len(RECEIVED)
+    _cfg.AUTO_ORDERS_LIST = True
+    done = orderlist.close_due_lists()
+    check(today.isoformat() in done and later not in done, "no fim do prazo a lista fecha sozinha (só dias já fechados)")
+    sent_lists = [m for m in RECEIVED[before:] if any((p.get_filename() or "").startswith("lista-pedidos-") for p in m.walk())]
+    check(len(sent_lists) == 1 and "gestao@exemplo.pt" in sent_lists[0]["To"], "lista enviada automaticamente por email à cozinha")
+    check(orderlist.close_due_lists() == [], "a lista automática é enviada uma só vez")
+    check(k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")[1]["list_sent_at"] != "", "painel mostra quando a lista foi enviada")
+    with open(Path(work) / "lista-pedidos.pdf", "wb") as f:
+        f.write(olpdf)
+
     print("Credenciais de Administração confirmadas por email")
     import re as _re
 

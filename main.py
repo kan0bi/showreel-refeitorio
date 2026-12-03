@@ -109,12 +109,12 @@ def _seed_demo() -> None:
                                     ["Hambúrguer de feijão preto com salada"]),
     }
     with db.session() as conn:
-        users = [("Ana Martins", "ana@exemplo.pt"), ("Bruno Costa", "bruno@exemplo.pt"),
-                 ("Carla Sousa", "carla@exemplo.pt"), ("Duarte Lopes", "duarte@exemplo.pt")]
+        users = [("Ana Martins", "ana@exemplo.pt", "Showreel"), ("Bruno Costa", "bruno@exemplo.pt", "Nova Imagem"),
+                 ("Carla Sousa", "carla@exemplo.pt", "Light Film"), ("Duarte Lopes", "duarte@exemplo.pt", "Showreel")]
         ids = []
-        for name, email in users:
-            ids.append(conn.execute("INSERT INTO users (name, email, password_hash, created_at) VALUES (?,?,?,?)",
-                                    (name, email, security.hash_password("demo1234"), now_iso)).lastrowid)
+        for name, email, company in users:
+            ids.append(conn.execute("INSERT INTO users (name, email, password_hash, created_at, company) VALUES (?,?,?,?,?)",
+                                    (name, email, security.hash_password("demo1234"), now_iso, company)).lastrowid)
         conn.execute("INSERT INTO users (name, email, password_hash, created_at, role) VALUES (?,?,?,?,'kitchen')",
                      ("Rui Chefe", "rui@exemplo.pt", security.hash_password("demo1234"), now_iso))
         conn.execute("INSERT INTO email_recipients (name, email, created_at) VALUES (?,?,?)",

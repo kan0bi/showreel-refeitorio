@@ -1,6 +1,7 @@
 """SHOWREEL REFEITORIO — API (FastAPI) + entrega da PWA."""
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import re
@@ -14,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, mailer, pdfs, security, settings, timeutil, verify
+from . import config, db, mailer, orderlist, pdfs, security, settings, timeutil, verify
 from .db import CATEGORIES, CATEGORY_LABELS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -26,6 +27,7 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
+    task = asyncio.create_task(orderlist.scheduler())
     if not config.ADMIN_PASS:
         log.warning("ADMIN_PASS não definido: o acesso da cozinha está desativado.")
     if not config.SYSADMIN_PASS and verify.setup_open():
@@ -34,6 +36,7 @@ async def lifespan(_app: FastAPI):
     if not settings.configured():
         log.warning("Email não configurado: os PDFs ficam guardados em %s", config.PDF_DIR)
     yield
+    task.cancel()
 
 
 app = FastAPI(title="SHOWREEL REFEITORIO", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -63,7 +66,7 @@ def require_user(request: Request) -> dict:
     if not data or data.get("r") != "user":
         raise HTTPException(401, "Sessão expirada. Inicie sessão novamente.")
     with db.session() as conn:
-        user = conn.execute("SELECT id, name, email FROM users WHERE id = ? AND role = 'user' AND active = 1",
+        user = conn.execute("SELECT id, name, email, company FROM users WHERE id = ? AND role = 'user' AND active = 1",
                             (data.get("u"),)).fetchone()
     if not user:
         raise HTTPException(401, "Conta não encontrada ou desativada. Inicie sessão novamente.")
@@ -140,6 +143,11 @@ class RegisterIn(BaseModel):
     name: str
     email: str
     password: str
+    company: str = ""
+
+
+class CompanyIn(BaseModel):
+    company: str
 
 
 class LoginIn(BaseModel):
@@ -171,7 +179,9 @@ class MenuIn(BaseModel):
 @app.get("/api/session")
 def get_session(request: Request):
     data = _session(request)
-    base = {"deadline_hour": config.ORDER_DEADLINE_HOUR, "server_time": timeutil.iso_now(),
+    base = {"deadline_hour": config.ORDER_DEADLINE_HOUR, "deadline_label": config.ORDER_DEADLINE_LABEL,
+            "deadline_weekdays": config.DEADLINE_WEEKDAYS_ONLY, "companies": list(config.COMPANIES),
+            "server_time": timeutil.iso_now(),
             "demo": config.DEMO_MODE}
     if data and data.get("r") == "sysadmin" and _sysadmin_account_ok(data.get("u")):
         name, uid = "Administrador", data.get("u")
@@ -189,7 +199,7 @@ def get_session(request: Request):
         return {**base, "role": "admin", "user": {"name": name}}
     if data and data.get("r") == "user":
         with db.session() as conn:
-            user = conn.execute("SELECT id, name, email FROM users WHERE id = ? AND role = 'user' AND active = 1",
+            user = conn.execute("SELECT id, name, email, company FROM users WHERE id = ? AND role = 'user' AND active = 1",
                                 (data.get("u"),)).fetchone()
         if user:
             return {**base, "role": "user", "user": dict(user)}
@@ -206,16 +216,18 @@ def register(body: RegisterIn, response: Response):
         raise HTTPException(400, "Indique um email válido.")
     if len(body.password) < 6:
         raise HTTPException(400, "A palavra-passe deve ter pelo menos 6 caracteres.")
+    if body.company not in config.COMPANIES:
+        raise HTTPException(400, "Escolha a empresa a que pertence: " + ", ".join(config.COMPANIES) + ".")
     with db.session() as conn:
         if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
             raise HTTPException(409, "Já existe uma conta com este email. Inicie sessão.")
         cur = conn.execute(
-            "INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
-            (name, email, security.hash_password(body.password), timeutil.iso_now()),
+            "INSERT INTO users (name, email, password_hash, created_at, company) VALUES (?, ?, ?, ?, ?)",
+            (name, email, security.hash_password(body.password), timeutil.iso_now(), body.company),
         )
         user_id = cur.lastrowid
     _set_session(response, "user", user_id)
-    return {"ok": True, "user": {"id": user_id, "name": name, "email": email}}
+    return {"ok": True, "user": {"id": user_id, "name": name, "email": email, "company": body.company}}
 
 
 @app.post("/api/auth/login")
@@ -395,6 +407,15 @@ def _order_for(conn, user_id: int, meal_date: str) -> dict | None:
     return dict(row) if row else None
 
 
+@app.put("/api/me/company")
+def set_company(body: CompanyIn, user: dict = Depends(require_user)):
+    if body.company not in config.COMPANIES:
+        raise HTTPException(400, "Empresa inválida.")
+    with db.session() as conn:
+        conn.execute("UPDATE users SET company = ? WHERE id = ?", (body.company, user["id"]))
+    return {"ok": True, "message": f"Empresa guardada: {body.company}."}
+
+
 @app.get("/api/me/overview")
 def overview(user: dict = Depends(require_user)):
     today = timeutil.today()
@@ -434,7 +455,7 @@ def overview(user: dict = Depends(require_user)):
 
 def _full_order(conn, order_id: int) -> dict | None:
     row = conn.execute(
-        """SELECT o.*, u.name AS user_name, u.email AS user_email
+        """SELECT o.*, u.name AS user_name, u.email AS user_email, u.company AS company
              FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id = ?""", (order_id,)).fetchone()
     return dict(row) if row else None
 
@@ -468,6 +489,7 @@ def process_order_email(order_id: int, action: str) -> None:
                         f"{CATEGORY_LABELS[order['category']]}",
                 body=(f"{action}\n\n"
                       f"Nome: {order['user_name']} <{order['user_email']}>\n"
+                      f"Empresa: {order.get('company') or '—'}\n"
                       f"Data da refeição: {timeutil.long_date(meal)}\n"
                       f"Categoria: {CATEGORY_LABELS[order['category']]}\n"
                       f"Prato: {order['dish_name']}\n"
@@ -587,6 +609,9 @@ def admin_status(_: bool = Depends(require_admin)):
         "smtp_host": settings.mail().host,
         "kitchen_email": ", ".join(settings.recipients("orders")),
         "deadline_hour": config.ORDER_DEADLINE_HOUR,
+        "deadline_label": config.ORDER_DEADLINE_LABEL,
+        "deadline_weekdays": config.DEADLINE_WEEKDAYS_ONLY,
+        "auto_orders_list": config.AUTO_ORDERS_LIST,
         "timezone": config.TIMEZONE,
         "users": users,
         "today": timeutil.today().isoformat(),
@@ -769,7 +794,7 @@ def test_email(_: bool = Depends(require_admin)):
 def admin_users(_: bool = Depends(require_admin)):
     with db.session() as conn:
         rows = conn.execute(
-            """SELECT u.id, u.name, u.email, u.created_at,
+            """SELECT u.id, u.name, u.email, u.company, u.created_at,
                       (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders
                  FROM users u WHERE u.role = 'user' ORDER BY u.name COLLATE NOCASE""").fetchall()
     return {"users": [dict(r) for r in rows]}
@@ -780,6 +805,97 @@ def delete_user(user_id: int, _: bool = Depends(require_admin)):
     with db.session() as conn:
         conn.execute("DELETE FROM users WHERE id = ? AND role = 'user'", (user_id,))
     return {"ok": True, "message": "Colaborador removido."}
+
+
+# --------------------------------------------------------------------------- lista de pedidos (cozinha)
+
+def _next_meal_with_menu() -> str:
+    """Dia a mostrar por omissão: o próximo almoço cujo prazo já fechou, senão o próximo com ementa."""
+    today = timeutil.today().isoformat()
+    with db.session() as conn:
+        rows = [r["meal_date"] for r in conn.execute(
+            "SELECT meal_date FROM menus WHERE meal_date >= ? ORDER BY meal_date LIMIT 10", (today,)).fetchall()]
+    future = [d for d in rows if d > today]
+    closed = [d for d in future if not timeutil.orders_open(date.fromisoformat(d))]
+    if closed:
+        return closed[0]
+    return future[0] if future else (timeutil.today() + timedelta(days=1)).isoformat()
+
+
+@app.get("/api/admin/orders-list")
+def orders_list_default(_: bool = Depends(require_admin)):
+    return orderlist.build(_next_meal_with_menu())
+
+
+@app.get("/api/admin/orders-list/{meal_date}")
+def orders_list(meal_date: str, _: bool = Depends(require_admin)):
+    return orderlist.build(_parse_date(meal_date).isoformat())
+
+
+@app.get("/api/admin/orders-list/{meal_date}/pdf")
+def orders_list_pdf(meal_date: str, download: int = 0, _: bool = Depends(require_admin)):
+    data, filename, _info = orderlist.pdf(_parse_date(meal_date).isoformat())
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{filename}"'})
+
+
+@app.post("/api/admin/orders-list/{meal_date}/email")
+def orders_list_email(meal_date: str, _: bool = Depends(require_admin)):
+    meal = _parse_date(meal_date).isoformat()
+    try:
+        status, sent = orderlist.send(meal)
+    except mailer.MailError as exc:
+        raise HTTPException(502, str(exc))
+    if not sent:
+        raise HTTPException(503, "O email não está configurado — a lista foi guardada no servidor.")
+    return {"ok": True, "message": f"Lista de pedidos enviada para {', '.join(sent)}."}
+
+
+@app.get("/cozinha/lista-pedidos", response_class=HTMLResponse)
+def orders_list_print(request: Request, data: str = ""):
+    session = _session(request)
+    if not session or session.get("r") not in ("admin", "sysadmin"):
+        return RedirectResponse("/#/cozinha", status_code=303)
+    d = orderlist.build(_parse_date(data).isoformat() if data else _next_meal_with_menu())
+    e = html.escape
+    t = d["totals"]
+    dish_rows = "".join(
+        f"<tr><td><span class='cat {x['category']}'>{CATEGORY_LABELS[x['category']]}</span></td>"
+        f"<td>{e(x['dish_name'])}</td><td class='qty'>{x['count']}</td></tr>" for x in d["dishes"]) \
+        or "<tr><td colspan='3' class='empty'>Sem pedidos para este dia.</td></tr>"
+    comp_rows = "".join(
+        f"<tr><td>{e(c['company'])}</td><td>{c['carne']}</td><td>{c['peixe']}</td><td>{c['vegan']}</td>"
+        f"<td><b>{c['total']}</b></td></tr>" for c in d["companies"]) or "<tr><td colspan='5' class='empty'>—</td></tr>"
+    groups = "".join(
+        f"<div class='group {x['category']}'><h3>{CATEGORY_LABELS[x['category']]} — {e(x['dish_name'])} "
+        f"<span>({x['count']})</span></h3><ul>"
+        + "".join(f"<li>☐ {e(p['name'])} <small>{e(p['company'])}</small></li>"
+                  for p in sorted(x["people"], key=lambda p: (p["company"], p["name"])))
+        + "</ul></div>" for x in d["dishes"])
+    estado = "Pedidos fechados" if d["closed"] else "Pedidos ainda abertos"
+    page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lista de pedidos — {e(d['long_date'])}</title><link rel="stylesheet" href="/static/css/print.css">
+<style>.qty{{font-weight:800;font-size:13pt;text-align:center}} .group{{break-inside:avoid;margin-bottom:8px}}
+.group h3{{color:#fff;padding:4px 8px;margin:10px 0 4px;font-size:11pt}} .group.carne h3{{background:#c0392b}}
+.group.peixe h3{{background:#1f6fb2}} .group.vegan h3{{background:#2e8b57}} .group ul{{columns:2;margin:0;padding-left:4px;list-style:none}}
+.group li{{padding:2px 0;font-size:10.5pt}} .group small{{color:#6e727c}}</style></head><body>
+<div class="toolbar no-print"><button onclick="window.print()">🖨️ Imprimir</button>
+<a href="/api/admin/orders-list/{d['meal_date']}/pdf?download=1">⬇️ PDF</a><button onclick="window.close()">Fechar</button></div>
+<main class="sheet">
+<header class="brand"><div><strong>SHOWREEL</strong> <span>REFEITORIO</span></div><small>Lista de pedidos para a cozinha</small></header>
+<h1>Lista de pedidos</h1><p class="date">{e(d['long_date'].capitalize())} · {estado} (prazo: {e(d['deadline_text'])})</p>
+<section class="totals"><div class="box carne"><span>Carne</span><b>{t['carne']}</b></div>
+<div class="box peixe"><span>Peixe</span><b>{t['peixe']}</b></div><div class="box vegan"><span>Vegan</span><b>{t['vegan']}</b></div>
+<div class="box total"><span>Total</span><b>{t['total']}</b></div></section>
+<h2>1. Quantidades por prato</h2>
+<table><thead><tr><th>Categoria</th><th>Prato</th><th>Qtd.</th></tr></thead><tbody>{dish_rows}</tbody></table>
+<h2>2. Por empresa</h2>
+<table><thead><tr><th>Empresa</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th></tr></thead><tbody>{comp_rows}</tbody></table>
+<h2>3. Lista nominal por prato</h2>{groups or "<p class='pending'>Sem pedidos.</p>"}
+<footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · SHOWREEL REFEITORIO</footer></main>
+<script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script></body></html>"""
+    return HTMLResponse(page)
 
 
 # --------------------------------------------------------------------------- impressão A4
@@ -798,11 +914,11 @@ def print_view(request: Request, data: str = ""):
     e = html.escape
 
     rows = "".join(
-        f"<tr><td>{i}</td><td>{e(o['user_name'])}</td>"
+        f"<tr><td>{i}</td><td>{e(o['user_name'])}</td><td>{e(o['company'] or '—')}</td>"
         f"<td><span class='cat {o['category']}'>{CATEGORY_LABELS[o['category']]}</span></td>"
         f"<td>{e(o['dish_name'])}</td><td>{timeutil.fmt_time(o['confirmed_at'])}</td></tr>"
         for i, o in enumerate(confirmed, start=1)
-    ) or "<tr><td colspan='5' class='empty'>Ainda não há almoços confirmados para este dia.</td></tr>"
+    ) or "<tr><td colspan='6' class='empty'>Ainda não há almoços confirmados para este dia.</td></tr>"
 
     per_dish_html = ""
     for cat in CATEGORIES:
@@ -840,7 +956,7 @@ def print_view(request: Request, data: str = ""):
     <div class="box vegan"><span>Vegan</span><b>{totals['vegan']}</b></div>
     <div class="box total"><span>Total</span><b>{totals['total']}</b></div>
   </section>
-  <table><thead><tr><th>N.º</th><th>Nome</th><th>Categoria</th><th>Prato</th><th>Confirmou</th></tr></thead>
+  <table><thead><tr><th>N.º</th><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Confirmou</th></tr></thead>
   <tbody>{rows}</tbody></table>
   <h2>Totais por categoria e prato</h2>
   <section class="dishes">{per_dish_html}</section>

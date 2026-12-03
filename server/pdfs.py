@@ -98,6 +98,7 @@ def order_pdf(order: dict, action: str = "Novo pedido") -> bytes:
     pdf.ln(4)
 
     _field(pdf, "Nome do colaborador", order["user_name"], highlight=True)
+    _field(pdf, "Empresa", order.get("company") or "—")
     _field(pdf, "Email", order.get("user_email", ""))
     _field(pdf, "Data da refeição", f"{timeutil.long_date(meal)} ({timeutil.short_date(meal)})")
     _field(pdf, "Categoria", CATEGORY_LABELS.get(cat, cat))
@@ -154,7 +155,7 @@ def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
     pdf.set_xy(15, y + 28)
 
     # Tabela
-    cols = [("N.º", 12), ("Nome", 62), ("Categoria", 26), ("Prato", 60), ("Confirmou", 20)]
+    cols = [("N.º", 10), ("Nome", 48), ("Empresa", 26), ("Categoria", 22), ("Prato", 56), ("Confirmou", 18)]
 
     def table_header():
         pdf.set_fill_color(*DARK)
@@ -178,15 +179,16 @@ def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
         fill = i % 2 == 0
         pdf.set_fill_color(*LIGHT)
         pdf.set_text_color(*DARK)
-        pdf.cell(12, 8, str(i), fill=fill, new_x=XPos.RIGHT)
-        pdf.cell(62, 8, t(_clip(pdf, o["user_name"], 60)), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(10, 8, str(i), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(48, 8, _clip(pdf, o["user_name"], 46), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(26, 8, _clip(pdf, o.get("company") or "-", 24), fill=fill, new_x=XPos.RIGHT)
         pdf.set_text_color(*CAT_COLORS.get(o["category"], DARK))
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(26, 8, t(CATEGORY_LABELS.get(o["category"], o["category"])), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(22, 8, t(CATEGORY_LABELS.get(o["category"], o["category"])), fill=fill, new_x=XPos.RIGHT)
         pdf.set_font("Helvetica", "", 10)
         pdf.set_text_color(*DARK)
-        pdf.cell(60, 8, t(_clip(pdf, o["dish_name"], 58)), fill=fill, new_x=XPos.RIGHT)
-        pdf.cell(20, 8, timeutil.fmt_time(o["confirmed_at"]), fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.cell(56, 8, _clip(pdf, o["dish_name"], 54), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(18, 8, timeutil.fmt_time(o["confirmed_at"]), fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
     # Totais por categoria e prato
     pdf.ln(6)
@@ -295,11 +297,27 @@ def meals_list_pdf(data: dict) -> bytes:
         pdf.set_font("Helvetica", "", 9.5)
         pdf.cell(0, 6, t(f"{d['count']} x {d['dish_name']}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
+    # Por empresa
+    if data.get("per_company"):
+        pdf.ln(4)
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(*DARK)
+        pdf.cell(0, 8, t("Por empresa"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        comp_cols = [("Empresa", 60), ("Carne", 30), ("Peixe", 30), ("Vegan", 30), ("Total", 30)]
+        header_row(comp_cols)
+        for i, c in enumerate(data["per_company"]):
+            fill = i % 2 == 1
+            pdf.set_fill_color(*LIGHT)
+            pdf.cell(60, 7, _clip(pdf, c["company"], 58), fill=fill, new_x=XPos.RIGHT)
+            for k in ("carne", "peixe", "vegan", "total"):
+                pdf.cell(30, 7, str(c[k]), fill=fill, new_x=XPos.RIGHT)
+            pdf.ln(7)
+
     # Detalhe
     pdf.ln(4)
     pdf.set_font("Helvetica", "B", 12)
     pdf.cell(0, 8, t("Detalhe"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    cols = [("Data", 22), ("Nome", 54), ("Categoria", 22), ("Prato", 60), ("Presença", 22)]
+    cols = [("Data", 16), ("Nome", 48), ("Empresa", 26), ("Categoria", 22), ("Prato", 50), ("Presença", 18)]
     header_row(cols)
     for i, r in enumerate(data["rows"]):
         if pdf.get_y() > 272:
@@ -308,13 +326,119 @@ def meals_list_pdf(data: dict) -> bytes:
         fill = i % 2 == 1
         pdf.set_fill_color(*LIGHT)
         pdf.set_text_color(*DARK)
-        pdf.cell(22, 7, timeutil.short_date(date.fromisoformat(r["meal_date"]))[:5], fill=fill, new_x=XPos.RIGHT)
-        pdf.cell(54, 7, _clip(pdf, r["user_name"], 52), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(16, 7, timeutil.short_date(date.fromisoformat(r["meal_date"]))[:5], fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(48, 7, _clip(pdf, r["user_name"], 46), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(26, 7, _clip(pdf, r.get("company") or "-", 24), fill=fill, new_x=XPos.RIGHT)
         pdf.set_text_color(*CAT_COLORS[r["category"]])
         pdf.cell(22, 7, t(CATEGORY_LABELS[r["category"]]), fill=fill, new_x=XPos.RIGHT)
         pdf.set_text_color(*DARK)
-        pdf.cell(60, 7, _clip(pdf, r["dish_name"], 58), fill=fill, new_x=XPos.RIGHT)
-        pdf.cell(22, 7, timeutil.fmt_time(r["confirmed_at"]) or "-", fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.cell(50, 7, _clip(pdf, r["dish_name"], 48), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(18, 7, timeutil.fmt_time(r["confirmed_at"]) or "-", fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    return bytes(pdf.output())
+
+
+def orders_list_pdf(data: dict) -> bytes:
+    """Lista de pedidos para a cozinha organizar a produção: por prato, por empresa e nominal."""
+    pdf = BrandedPDF("Lista de pedidos para a cozinha")
+    pdf.alias_nb_pages()
+    pdf.add_page()
+    pdf.set_font("Helvetica", "B", 20)
+    pdf.cell(0, 10, t("Lista de pedidos"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "", 12)
+    pdf.set_text_color(*GREY)
+    pdf.cell(0, 7, t(data["long_date"].capitalize()), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.set_font("Helvetica", "", 9)
+    estado = "Pedidos fechados" if data["closed"] else "Pedidos ainda abertos"
+    pdf.cell(0, 5, t(f"{estado} - prazo: {data['deadline_text']}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(3)
+
+    tot = data["totals"]
+    box_w, gap, y = 42, 4, pdf.get_y()
+    for i, (label, value, color) in enumerate(
+            [(CATEGORY_LABELS[c], tot[c], CAT_COLORS[c]) for c in CATEGORIES] + [("Total", tot["total"], DARK)]):
+        x = 15 + i * (box_w + gap)
+        pdf.set_fill_color(*color)
+        pdf.rect(x, y, box_w, 20, style="F")
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_xy(x, y + 2)
+        pdf.set_font("Helvetica", "", 9)
+        pdf.cell(box_w, 5, t(label.upper()), align="C")
+        pdf.set_xy(x, y + 7)
+        pdf.set_font("Helvetica", "B", 18)
+        pdf.cell(box_w, 11, str(value), align="C")
+    pdf.set_xy(15, y + 26)
+
+    def section(title):
+        pdf.ln(2)
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(*DARK)
+        pdf.cell(0, 8, t(title), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    def header_row(cols):
+        pdf.set_fill_color(*DARK)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 9.5)
+        for label, w in cols:
+            pdf.cell(w, 7, t(label), fill=True, new_x=XPos.RIGHT)
+        pdf.ln(7)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.set_text_color(*DARK)
+
+    # 1. Produção por prato
+    section("1. Quantidades por prato")
+    cols = [("Categoria", 30), ("Prato", 126), ("Qtd.", 24)]
+    header_row(cols)
+    if not data["dishes"]:
+        pdf.cell(180, 8, t("Sem pedidos para este dia."), border="B", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    for i, d in enumerate(data["dishes"]):
+        fill = i % 2 == 1
+        pdf.set_fill_color(*LIGHT)
+        pdf.set_text_color(*CAT_COLORS[d["category"]])
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(30, 8, t(CATEGORY_LABELS[d["category"]]), fill=fill, new_x=XPos.RIGHT)
+        pdf.set_text_color(*DARK)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(126, 8, _clip(pdf, d["dish_name"], 124), fill=fill, new_x=XPos.RIGHT)
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.cell(24, 8, str(d["count"]), fill=fill, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    # 2. Por empresa
+    section("2. Por empresa")
+    cols = [("Empresa", 60), ("Carne", 30), ("Peixe", 30), ("Vegan", 30), ("Total", 30)]
+    header_row(cols)
+    for i, c in enumerate(data["companies"]):
+        fill = i % 2 == 1
+        pdf.set_fill_color(*LIGHT)
+        pdf.cell(60, 7, _clip(pdf, c["company"], 58), fill=fill, new_x=XPos.RIGHT)
+        for k in ("carne", "peixe", "vegan"):
+            pdf.cell(30, 7, str(c[k]), fill=fill, new_x=XPos.RIGHT)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(30, 7, str(c["total"]), fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_font("Helvetica", "", 10)
+    if not data["companies"]:
+        pdf.cell(180, 7, "-", border="B", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    # 3. Lista nominal, agrupada por prato (para preparar e entregar)
+    section("3. Lista nominal por prato")
+    for d in data["dishes"]:
+        if pdf.get_y() > 262:
+            pdf.add_page()
+        pdf.set_fill_color(*CAT_COLORS[d["category"]])
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(0, 7, _clip(pdf, f"  {CATEGORY_LABELS[d['category']].upper()} - {d['dish_name']}  ({d['count']})", 176),
+                 fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_text_color(*DARK)
+        pdf.set_font("Helvetica", "", 9.5)
+        people = sorted(d["people"], key=lambda p: (p["company"], p["name"]))
+        for j in range(0, len(people), 2):
+            if pdf.get_y() > 278:
+                pdf.add_page()
+            for p in people[j:j + 2]:
+                pdf.cell(6, 6, "-", new_x=XPos.RIGHT)
+                pdf.cell(84, 6, _clip(pdf, f"{p['name']} ({p['company']})", 82), new_x=XPos.RIGHT)
+            pdf.ln(6)
+        pdf.ln(1)
     return bytes(pdf.output())
 
 

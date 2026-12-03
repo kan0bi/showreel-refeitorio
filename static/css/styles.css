@@ -338,9 +338,33 @@ table.data td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertica
   .printer-grid { grid-template-columns: 1fr 1fr; }
 }
 @media (min-width: 980px) {
-  .filters { grid-template-columns: repeat(5, 1fr) auto; }
+  .filters { grid-template-columns: repeat(6, 1fr) auto; }
   .filters .btn { grid-column: auto; }
   .printer-grid { grid-template-columns: repeat(4, 1fr); }
 }
 .printer-grid .card { display: flex; flex-direction: column; }
 .printer-grid .card .btn { margin-top: auto; }
+
+/* ---------- empresa ---------- */
+.company-pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.company-opt { position: relative; cursor: pointer; }
+.company-opt input { position: absolute; opacity: 0; pointer-events: none; }
+.company-opt span {
+  display: flex; align-items: center; justify-content: center; text-align: center; min-height: 56px; padding: 8px;
+  border: 2px solid var(--line); border-radius: 13px; font-weight: 700; background: #fff; line-height: 1.15;
+}
+.company-opt input:checked + span { border-color: var(--ink); background: var(--ink); color: var(--accent); }
+.company-opt input:focus-visible + span { box-shadow: 0 0 0 4px rgba(245, 183, 0, .35); }
+
+/* ---------- lista de pedidos (cozinha) ---------- */
+.ol-group { margin-top: 12px; break-inside: avoid; }
+.ol-head { color: #fff; font-weight: 800; padding: 8px 12px; border-radius: 10px 10px 0 0; }
+.ol-head span { opacity: .85; }
+.ol-group.carne .ol-head { background: var(--carne); }
+.ol-group.peixe .ol-head { background: var(--peixe); }
+.ol-group.vegan .ol-head { background: var(--vegan); }
+.ol-group ul { list-style: none; margin: 0; padding: 8px 12px; border: 2px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; columns: 1; }
+.ol-group li { padding: 4px 0; }
+.ol-group small { color: var(--muted); margin-left: 4px; }
+@media (min-width: 720px) { .ol-group ul { columns: 2; } }
+@media (min-width: 980px) { .ol-group ul { columns: 3; } }

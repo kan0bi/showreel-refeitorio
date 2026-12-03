@@ -34,6 +34,12 @@
     return `${WEEKDAYS[d.getDay()]}, ${d.getDate()} de ${MONTHS[d.getMonth()]}`;
   }
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+  const deadlineText = () => {
+    const s = state.session || {};
+    return `${s.deadline_label || "14h30"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
+  };
+  const companyOptions = (selected, name = "company") => ((state.session && state.session.companies) || ["Nova Imagem", "Showreel", "Light Film"])
+    .map((c) => `<label class="company-opt"><input type="radio" name="${name}" value="${h(c)}" ${selected === c ? "checked" : ""} required><span>${h(c)}</span></label>`).join("");
   function shortDate(iso) {
     const [y, m, d] = iso.split("-");
     return `${d}/${m}/${y}`;
@@ -218,7 +224,7 @@
         <div class="auth-hero">
           <div class="plate" aria-hidden="true">🍽️</div>
           <h1>Reserve o seu almoço</h1>
-          <p class="muted">Escolha o prato de amanhã até às ${state.session.deadline_hour}h00 e confirme a presença no próprio dia.</p>
+          <p class="muted">Escolha o prato até às ${deadlineText()} e confirme a presença no próprio dia.</p>
         </div>
         <div class="card">
           <div class="tabs" role="tablist">
@@ -227,7 +233,8 @@
           </div>
           <form id="auth-form" novalidate>
             ${mode === "register" ? `
-            <label class="field"><span>Nome</span><input class="input" name="name" autocomplete="name" required placeholder="Nome e apelido"></label>` : ""}
+            <label class="field"><span>Nome</span><input class="input" name="name" autocomplete="name" required placeholder="Nome e apelido"></label>
+            <div class="field"><span>Empresa</span><div class="company-pick">${companyOptions("")}</div></div>` : ""}
             <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" inputmode="email" required placeholder="nome@empresa.pt"></label>
             <label class="field"><span>Palavra-passe</span><input class="input" name="password" type="password" autocomplete="${mode === "register" ? "new-password" : "current-password"}" required minlength="6" placeholder="${mode === "register" ? "Mínimo 6 caracteres" : "A sua palavra-passe"}"></label>
             <button class="btn btn-accent btn-block" type="submit">${mode === "register" ? "Criar conta e entrar" : "Entrar"}</button>
@@ -246,6 +253,7 @@
       ev.preventDefault();
       const fd = Object.fromEntries(new FormData(form).entries());
       if (!fd.email || !fd.password || (mode === "register" && !fd.name)) { toast("Preencha todos os campos.", "err"); return; }
+      if (mode === "register" && !fd.company) { toast("Escolha a empresa a que pertence.", "err"); return; }
       const btn = form.querySelector("button[type=submit]");
       setBusy(btn, true);
       try {
@@ -334,7 +342,7 @@
         <p class="small muted center" style="margin:10px 0 0">Carregue quando estiver no refeitório para confirmar a sua presença.</p>`;
     } else {
       todayInner = `<p class="muted" style="margin-top:10px">Não tem reserva de almoço para hoje.</p>
-        <p class="small muted">As reservas são feitas até às ${state.session.deadline_hour}h00 do dia anterior.</p>`;
+        <p class="small muted">As reservas são feitas até às ${deadlineText()}.</p>`;
     }
 
     const cards = ov.upcoming.map(menuCard).join("");
@@ -346,18 +354,34 @@
       <div class="user-layout">
         <aside class="side">
           <section class="card today-card">
-            <div class="eyebrow">Hoje · Olá, ${firstName}</div>
+            <div class="eyebrow">Hoje · Olá, ${firstName}${ov.user.company ? ` · ${h(ov.user.company)}` : ""}</div>
             <h2>${h(cap(ov.today_long))}</h2>
             ${todayInner}
           </section>
         </aside>
         <section>
           <h1 style="margin:6px 2px 14px">Ementas e reservas</h1>
+          ${ov.user.company ? "" : `
+          <div class="card" style="border:2px solid var(--accent)">
+            <div class="eyebrow">Falta um dado</div>
+            <h2>A que empresa pertence?</h2>
+            <form id="company-form"><div class="company-pick">${companyOptions("")}</div>
+              <button class="btn btn-accent btn-block" type="submit" style="margin-top:12px">Guardar empresa</button></form>
+          </div>`}
           ${noTomorrow}
           ${cards || (ov.tomorrow_published ? "" : "")}
           ${!ov.upcoming.length ? `<div class="card empty"><div class="big">📋</div><p>Ainda não há ementas publicadas para os próximos dias.</p></div>` : ""}
         </section>
       </div>`;
+
+    const companyForm = document.getElementById("company-form");
+    if (companyForm) companyForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const company = new FormData(companyForm).get("company");
+      if (!company) { toast("Escolha uma empresa.", "err"); return; }
+      try { const r = await api("PUT", "/api/me/company", { company }); toast(r.message, "ok"); renderUserHome(true); }
+      catch (e) { toast(e.message, "err"); }
+    };
 
     const checkinBtn = document.getElementById("checkin");
     if (checkinBtn) checkinBtn.onclick = async () => {
@@ -473,6 +497,7 @@
   function kitchenNav(tab) {
     const items = [
       ["confirmados", "✅ Confirmados hoje"],
+      ["lista", "🧾 Lista de pedidos"],
       ["ementas", "📋 Ementas"],
       ["reservas", "🗓️ Reservas"],
       ["colaboradores", "👥 Colaboradores"],
@@ -483,7 +508,7 @@
   }
 
   function renderKitchen(tab, params) {
-    const views = { confirmados: kitchenConfirmed, ementas: kitchenMenus, reservas: kitchenOrders, colaboradores: kitchenUsers, definicoes: kitchenSettings };
+    const views = { confirmados: kitchenConfirmed, lista: kitchenOrdersList, ementas: kitchenMenus, reservas: kitchenOrders, colaboradores: kitchenUsers, definicoes: kitchenSettings };
     (views[tab] || kitchenConfirmed)(params);
   }
 
@@ -541,16 +566,81 @@
       const pend = d.orders.filter((o) => !o.confirmed_at);
       document.getElementById("k-confirmed").innerHTML = conf.length ? conf.map((o) => `
         <li><span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
-        <div class="sub">${CAT_LABEL[o.category]} · ${h(o.dish_name)}</div></div><span class="tick">✓ ${timeOf(o.confirmed_at)}</span></li>`).join("")
+        <div class="sub">${CAT_LABEL[o.category]} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="tick">✓ ${timeOf(o.confirmed_at)}</span></li>`).join("")
         : `<li class="empty" style="display:block">Ainda ninguém confirmou presença.</li>`;
       document.getElementById("k-pending").innerHTML = pend.length ? pend.map((o) => `
         <li><span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
-        <div class="sub">${CAT_LABEL[o.category]} · ${h(o.dish_name)}</div></div><span class="wait">a aguardar</span></li>`).join("")
+        <div class="sub">${CAT_LABEL[o.category]} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="wait">a aguardar</span></li>`).join("")
         : `<li class="empty" style="display:block">${d.orders.length ? "Todas as reservas foram confirmadas. 🎉" : "Não há reservas para este dia."}</li>`;
       document.getElementById("k-live").textContent = `Em tempo real · atualizado às ${d.server_time.slice(11, 19)}`;
     };
     await refresh();
     state.timers.push(setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 5000));
+  }
+
+  // --- Lista de pedidos (organizada para a cozinha; fechada e enviada automaticamente no prazo)
+  async function kitchenOrdersList(params) {
+    let date = params.get("data");
+    $app.innerHTML = `${kitchenNav("lista")}<div id="ol-body"><div class="loading"><div class="spinner"></div></div></div>`;
+    const draw = async () => {
+      let d;
+      try { d = await api("GET", date ? `/api/admin/orders-list/${date}` : "/api/admin/orders-list"); } catch (e) { return; }
+      date = d.meal_date;
+      const body = document.getElementById("ol-body");
+      if (!body || parseHash().path !== "/cozinha/lista") return;
+      const t = d.totals;
+      const status = d.closed
+        ? (d.list_sent_at
+          ? `<div class="notice notice-ok"><span class="ico">✅</span><div>Pedidos fechados (${h(d.deadline_text)}). Lista gerada automaticamente em ${dateTimeOf(d.list_sent_at)} — ${h(d.list_status)}.</div></div>`
+          : `<div class="notice notice-ok"><span class="ico">🔒</span><div>Pedidos fechados (${h(d.deadline_text)}). A lista está completa.</div></div>`)
+        : `<div class="notice notice-warn"><span class="ico">⏳</span><div>Pedidos ainda abertos até <b>${h(d.deadline_text)}</b>. Nessa hora a lista fecha e é enviada automaticamente à cozinha.</div></div>`;
+      body.innerHTML = `
+        <section class="card">
+          <div class="row">
+            <div><div class="eyebrow">Lista de pedidos para a cozinha</div><h1 style="margin:0">${h(cap(d.long_date))}</h1></div>
+            <div class="spacer"></div>
+            <input type="date" class="input" style="max-width:200px" id="ol-date" value="${d.meal_date}" aria-label="Escolher dia">
+          </div>
+          <div style="margin:14px 0">${status}</div>
+          ${d.has_menu ? "" : `<div class="notice notice-info" style="margin-bottom:14px"><span class="ico">ℹ️</span><div>Ainda não há ementa publicada para este dia.</div></div>`}
+          ${statsHtml(t, t, false)}
+          <div class="actions" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+            <button class="btn btn-accent" id="ol-print">🖨️ Imprimir lista (A4)</button>
+            <a class="btn" href="/api/admin/orders-list/${d.meal_date}/pdf" target="_blank" rel="noopener">📄 PDF</a>
+            <button class="btn btn-outline" id="ol-email">✉️ Enviar por email</button>
+          </div>
+        </section>
+        <div class="kitchen-layout" style="margin-top:16px">
+          <section class="card"><h2>Quantidades por prato</h2>
+            <ul class="list">${d.dishes.length ? d.dishes.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${CAT_LABEL[x.category]}</div></div><b style="font-size:1.4rem">${x.count}</b></li>`).join("")
+              : `<li class="empty" style="display:block">Sem pedidos para este dia.</li>`}</ul>
+          </section>
+          <section class="card"><h2>Por empresa</h2>
+            <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th></tr></thead>
+            <tbody>${d.companies.length ? d.companies.map((c) => `<tr><td><b>${h(c.company)}</b></td><td>${c.carne}</td><td>${c.peixe}</td><td>${c.vegan}</td><td><b>${c.total}</b></td></tr>`).join("")
+              : `<tr><td colspan="5" class="empty">—</td></tr>`}</tbody></table></div>
+          </section>
+        </div>
+        <section class="card" style="margin-top:16px"><h2>Lista nominal por prato</h2>
+          ${d.dishes.length ? d.dishes.map((x) => `
+            <div class="ol-group ${x.category}"><div class="ol-head">${CAT_LABEL[x.category]} — ${h(x.dish_name)} <span>(${x.count})</span></div>
+              <ul>${x.people.slice().sort((a, b) => (a.company + a.name).localeCompare(b.company + b.name)).map((p) => `<li>${h(p.name)} <small>${h(p.company)}</small></li>`).join("")}</ul></div>`).join("")
+            : `<p class="muted">Sem pedidos.</p>`}
+        </section>`;
+      document.getElementById("ol-date").onchange = (e) => { if (e.target.value) go(`#/cozinha/lista?data=${e.target.value}`); };
+      document.getElementById("ol-print").onclick = () => {
+        const w = window.open(`/cozinha/lista-pedidos?data=${d.meal_date}`, "_blank");
+        if (!w) location.href = `/cozinha/lista-pedidos?data=${d.meal_date}`;
+      };
+      const eb = document.getElementById("ol-email");
+      eb.onclick = async () => {
+        setBusy(eb, true, "A enviar…");
+        try { const r = await api("POST", `/api/admin/orders-list/${d.meal_date}/email`); toast(r.message, "ok"); } catch (e) { toast(e.message, "err"); }
+        setBusy(eb, false);
+      };
+    };
+    await draw();
+    state.timers.push(setInterval(() => { if (document.visibilityState === "visible") draw(); }, 30000));
   }
 
   // --- Ementas
@@ -586,7 +676,7 @@
       <div class="eyebrow">${ed.exists ? "Editar ementa" : "Nova ementa"}</div>
       <h2>Ementa do dia</h2>
       <label class="field"><span>Data do almoço</span><input type="date" class="input" id="ed-date" value="${ed.date}" min="${todayISO()}"></label>
-      <p class="small muted" style="text-transform:none">${h(cap(ed.long))} · pedidos até às ${state.session.deadline_hour}h00 do dia anterior
+      <p class="small muted" style="text-transform:none">${h(cap(ed.long))} · pedidos até às ${deadlineText()}
         ${ed.open ? `<span class="badge badge-open">aberto</span>` : `<span class="badge badge-closed">prazo encerrado</span>`}
         ${ed.orders ? `· <b>${ed.orders} reserva(s)</b>` : ""}</p>
       ${past ? `<div class="notice notice-warn"><span class="ico">⚠️</span><div>Este dia já passou e não pode ser alterado.</div></div>` : ""}
@@ -700,11 +790,12 @@
         ${statsHtml(d.reserved_totals, d.reserved_totals, false)}
         <div class="table-wrap" style="margin-top:16px">
           <table class="data">
-            <thead><tr><th>Nome</th><th>Categoria</th><th>Prato</th><th>Registo</th><th>Email à cozinha</th><th>Presença</th></tr></thead>
+            <thead><tr><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Registo</th><th>Email à cozinha</th><th>Presença</th></tr></thead>
             <tbody>${d.orders.length ? d.orders.map((o) => {
               const st = EMAIL_STATUS[o.email_status] || ["badge-muted", o.email_status];
               return `<tr>
                 <td><b>${h(o.user_name)}</b><div class="small muted">${h(o.user_email)}</div></td>
+                <td>${h(o.company || "—")}</td>
                 <td><span class="cat-label c-${o.category}">${CAT_LABEL[o.category]}</span></td>
                 <td>${h(o.dish_name)}</td>
                 <td class="small">${dateTimeOf(o.updated_at)}</td>
@@ -712,7 +803,7 @@
                   <button class="btn btn-light btn-sm" data-resend="${o.id}" style="margin-top:4px">Reenviar</button></td>
                 <td>${o.confirmed_at ? `<span class="tick">✓ ${timeOf(o.confirmed_at)}</span>` : `<span class="wait">—</span>`}</td>
               </tr>`;
-            }).join("") : `<tr><td colspan="6" class="empty">Não há reservas para este dia.</td></tr>`}</tbody>
+            }).join("") : `<tr><td colspan="7" class="empty">Não há reservas para este dia.</td></tr>`}</tbody>
           </table>
         </div>`;
       body.querySelectorAll("[data-resend]").forEach((b) => {
@@ -736,7 +827,7 @@
     const body = document.getElementById("u-body");
     if (!d.users.length) { body.innerHTML = `<div class="empty"><div class="big">👥</div><p>Ainda não há colaboradores registados.</p></div>`; return; }
     body.innerHTML = `<p class="small muted">${d.users.length} colaborador(es)</p><ul class="list">${d.users.map((u) => `
-      <li><div class="grow"><div class="title">${h(u.name)}</div><div class="sub">${h(u.email)} · registado em ${shortDate(u.created_at.slice(0, 10))} · ${u.orders} pedido(s)</div></div>
+      <li><div class="grow"><div class="title">${h(u.name)}</div><div class="sub">${h(u.company || "sem empresa")} · ${h(u.email)} · registado em ${shortDate(u.created_at.slice(0, 10))} · ${u.orders} pedido(s)</div></div>
       <button class="btn btn-danger btn-sm" data-del="${u.id}" data-name="${h(u.name)}">Remover</button></li>`).join("")}</ul>`;
     body.querySelectorAll("[data-del]").forEach((b) => {
       b.onclick = async () => {
@@ -758,7 +849,7 @@
         <li><div class="grow"><div class="title">Envio de email (SMTP)</div><div class="sub">${d.smtp_configured ? `Servidor ${h(d.smtp_host)}` : "Não configurado — defina SMTP_HOST e KITCHEN_EMAIL no ficheiro .env"}</div></div>
           <span class="badge ${d.smtp_configured ? "badge-open" : "badge-closed"}">${d.smtp_configured ? "ativo" : "inativo"}</span></li>
         <li><div class="grow"><div class="title">Email da cozinha</div><div class="sub">${h(d.kitchen_email || "—")}</div></div></li>
-        <li><div class="grow"><div class="title">Hora limite dos pedidos</div><div class="sub">${d.deadline_hour}h00 do dia anterior (${h(d.timezone)})</div></div></li>
+        <li><div class="grow"><div class="title">Hora limite dos pedidos</div><div class="sub">${h(d.deadline_label)} do dia útil anterior (${h(d.timezone)}) — ex.: almoço de segunda → sexta às ${h(d.deadline_label)}</div></div></li>
         <li><div class="grow"><div class="title">Colaboradores registados</div><div class="sub">${d.users}</div></div></li>
         <li><div class="grow"><div class="title">Hora do servidor</div><div class="sub">${dateTimeOf(d.server_time)}</div></div></li>
       </ul>
@@ -903,6 +994,7 @@
       categoria: params.get("categoria") || "",
       utilizador: params.get("utilizador") || "",
       estado: params.get("estado") || "",
+      empresa: params.get("empresa") || "",
     };
     $app.innerHTML = `${sysNav("listas")}
       <section class="card">
@@ -914,6 +1006,8 @@
           <label class="field"><span>Categoria</span><select class="input" name="categoria">
             <option value="">Todas</option>${CATS.map((c) => `<option value="${c}" ${f.categoria === c ? "selected" : ""}>${CAT_LABEL[c]}</option>`).join("")}</select></label>
           <label class="field"><span>Colaborador</span><select class="input" name="utilizador" id="l-user"><option value="">Todos</option></select></label>
+          <label class="field"><span>Empresa</span><select class="input" name="empresa">
+            <option value="">Todas</option>${(state.session.companies || []).map((c) => `<option ${f.empresa === c ? "selected" : ""}>${h(c)}</option>`).join("")}</select></label>
           <label class="field"><span>Estado</span><select class="input" name="estado">
             <option value="">Todas</option>
             <option value="confirmados" ${f.estado === "confirmados" ? "selected" : ""}>Só confirmadas</option>
@@ -985,11 +1079,16 @@
               : `<li class="empty" style="display:block">—</li>`}</ul>
           </section>
         </div>
+        <section class="card" style="margin-top:16px"><h2>Por empresa</h2>
+          <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th><th>Carne</th><th>Peixe</th><th>Vegan</th><th>Total</th></tr></thead>
+          <tbody>${d.per_company.length ? d.per_company.map((c) => `<tr><td><b>${h(c.company)}</b></td><td>${c.carne}</td><td>${c.peixe}</td><td>${c.vegan}</td><td><b>${c.total}</b></td></tr>`).join("")
+            : `<tr><td colspan="5" class="empty">—</td></tr>`}</tbody></table></div>
+        </section>
         <section class="card" style="margin-top:16px"><h2>Detalhe (${d.rows.length})</h2>
-          <div class="table-wrap"><table class="data"><thead><tr><th>Data</th><th>Nome</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
-          <tbody>${d.rows.length ? d.rows.map((r) => `<tr><td>${shortDate(r.meal_date)}</td><td><b>${h(r.user_name)}</b></td><td><span class="cat-label c-${r.category}">${CAT_LABEL[r.category]}</span></td><td>${h(r.dish_name)}</td>
+          <div class="table-wrap"><table class="data"><thead><tr><th>Data</th><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
+          <tbody>${d.rows.length ? d.rows.map((r) => `<tr><td>${shortDate(r.meal_date)}</td><td><b>${h(r.user_name)}</b></td><td>${h(r.company || "—")}</td><td><span class="cat-label c-${r.category}">${CAT_LABEL[r.category]}</span></td><td>${h(r.dish_name)}</td>
             <td>${r.confirmed_at ? `<span class="tick">✓ ${timeOf(r.confirmed_at)}</span>` : `<span class="wait">—</span>`}</td></tr>`).join("")
-            : `<tr><td colspan="5" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
+            : `<tr><td colspan="6" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
         </section>`;
       document.getElementById("l-print").onclick = () => {
         const w = window.open(`/admin/imprimir-lista?${q}`, "_blank");
@@ -1026,7 +1125,7 @@
 
     function editor(u) {
       const editing = !!u;
-      u = u || { name: "", email: "", role: "user", active: 1 };
+      u = u || { name: "", email: "", role: "user", active: 1, company: "" };
       const el = document.getElementById("a-editor");
       el.innerHTML = `
         <div class="eyebrow">${editing ? "Editar conta" : "Nova conta"}</div>
@@ -1037,6 +1136,8 @@
             <option value="kitchen" ${u.role === "kitchen" ? "selected" : ""}>Cozinha (painel da cozinha)</option>
             <option value="sysadmin" ${u.role === "sysadmin" ? "selected" : ""}>Administração (confirmação por email)</option></select></label>
           <label class="field"><span>Nome</span><input class="input" name="name" value="${h(u.name)}" required maxlength="80"></label>
+          <label class="field"><span>Empresa (obrigatória para colaboradores)</span><select class="input" name="company">
+            <option value="">—</option>${(state.session.companies || []).map((c) => `<option ${u.company === c ? "selected" : ""}>${h(c)}</option>`).join("")}</select></label>
           <label class="field"><span>Email (é o nome de utilizador)</span><input class="input" name="email" type="email" value="${h(u.email)}" required></label>
           <label class="field"><span>${editing ? "Nova palavra-passe (deixe vazio para manter)" : "Palavra-passe"}</span>
             <input class="input" name="password" type="text" autocomplete="new-password" minlength="6" placeholder="Mínimo 6 caracteres"></label>
@@ -1054,7 +1155,7 @@
       form.onsubmit = async (ev) => {
         ev.preventDefault();
         const fd = Object.fromEntries(new FormData(form).entries());
-        const body = { name: fd.name, email: fd.email, role: fd.role, active: !!fd.active, password: fd.password || null };
+        const body = { name: fd.name, email: fd.email, role: fd.role, active: !!fd.active, password: fd.password || null, company: fd.company || "" };
         const btn = form.querySelector("button[type=submit]");
         setBusy(btn, true);
         try {
@@ -1078,7 +1179,7 @@
         <li><div class="grow"><div class="title">${h(u.name)} <span class="badge ${u.role === "user" ? "badge-open" : "badge-muted"}">${u.role === "sysadmin" ? "🛡️ " : ""}${h(u.role_label)}</span>
           ${u.active ? "" : `<span class="badge badge-closed">desativada</span>`}
           ${u.email_verified ? "" : `<span class="badge badge-closed">📧 email por confirmar</span>`}</div>
-          <div class="sub">${h(u.email)} · ${u.orders} pedido(s)</div></div>
+          <div class="sub">${u.company ? `<b>${h(u.company)}</b> · ` : ""}${h(u.email)} · ${u.orders} pedido(s)</div></div>
           ${u.email_verified ? "" : `<button class="btn btn-outline btn-sm" data-resend="${u.id}">Reenviar confirmação</button>`}
           <button class="btn btn-light btn-sm" data-edit="${u.id}">Editar</button>
           ${u.id === state.session.user.id ? "" : `<button class="btn btn-danger btn-sm" data-del="${u.id}">Remover</button>`}</li>`).join("")}</ul>`

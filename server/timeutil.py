@@ -27,9 +27,13 @@ def parse_date(value: str) -> date:
 
 
 def deadline_for(meal_date: date) -> datetime:
-    """Prazo: 18h00 (configurável) do dia anterior à refeição."""
+    """Prazo: 14h30 (configurável) do dia útil anterior à refeição.
+    Ex.: almoço de terça → segunda às 14h30; almoço de segunda (ou sábado/domingo) → sexta às 14h30."""
     previous = meal_date - timedelta(days=1)
-    return datetime.combine(previous, time(config.ORDER_DEADLINE_HOUR, 0), tzinfo=TZ)
+    if config.DEADLINE_WEEKDAYS_ONLY:
+        while previous.weekday() >= 5:  # 5 = sábado, 6 = domingo
+            previous -= timedelta(days=1)
+    return datetime.combine(previous, time(config.ORDER_DEADLINE_HOUR, config.ORDER_DEADLINE_MINUTE), tzinfo=TZ)
 
 
 def orders_open(meal_date: date, at: datetime | None = None) -> bool:

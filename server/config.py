@@ -37,7 +37,28 @@ PDF_DIR = DATA_DIR / "pdfs"
 
 # Fuso horário e regras de negócio
 TIMEZONE = _env("APP_TIMEZONE", "Europe/Lisbon")
-ORDER_DEADLINE_HOUR = _int("ORDER_DEADLINE_HOUR", 18)  # 18h00 do dia anterior
+# Hora limite dos pedidos: 14h30 do dia útil anterior ao almoço (ex.: almoço de segunda → sexta às 14h30).
+# Nota: a antiga variável ORDER_DEADLINE_HOUR (18h00) deixou de ser usada.
+def _deadline_time() -> tuple[int, int]:
+    raw = _env("ORDER_DEADLINE_TIME", "14:30").replace("h", ":")
+    try:
+        hour, minute = (int(x) for x in (raw.split(":") + ["0"])[:2])
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour, minute
+    except ValueError:
+        pass
+    return 14, 30
+
+
+ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE = _deadline_time()
+ORDER_DEADLINE_LABEL = f"{ORDER_DEADLINE_HOUR}h{ORDER_DEADLINE_MINUTE:02d}"
+# true = o prazo é sempre num dia útil (segunda a sexta); false = simplesmente o dia anterior
+DEADLINE_WEEKDAYS_ONLY = _bool("DEADLINE_WEEKDAYS_ONLY", True)
+# Envio automático da lista de pedidos à cozinha quando o prazo fecha
+AUTO_ORDERS_LIST = _bool("AUTO_ORDERS_LIST", True)
+
+# Empresas a que os colaboradores podem pertencer
+COMPANIES = ("Nova Imagem", "Showreel", "Light Film")
 
 # Perfil Cozinha (Admin)
 ADMIN_USER = _env("ADMIN_USER", "cozinha")

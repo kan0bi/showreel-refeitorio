@@ -78,6 +78,11 @@ MIGRATIONS = {
         ("email_verified", "INTEGER NOT NULL DEFAULT 1"),     # contas de Administração: 0 até confirmar
         ("verify_token", "TEXT NOT NULL DEFAULT ''"),         # hash do código enviado por email
         ("verify_expires", "TEXT NOT NULL DEFAULT ''"),
+        ("company", "TEXT NOT NULL DEFAULT ''"),            # Nova Imagem / Showreel / Light Film
+    ],
+    "menus": [
+        ("list_sent_at", "TEXT NOT NULL DEFAULT ''"),       # quando a lista de pedidos foi fechada/enviada
+        ("list_status", "TEXT NOT NULL DEFAULT ''"),        # enviada / guardada / erro: ...
     ],
 }
 ROLES = ("user", "kitchen", "sysadmin")
@@ -138,6 +143,8 @@ def menu_with_dishes(conn: sqlite3.Connection, meal_date: str) -> dict | None:
         "meal_date": menu["meal_date"],
         "notes": menu["notes"],
         "updated_at": menu["updated_at"],
+        "list_sent_at": menu["list_sent_at"],
+        "list_status": menu["list_status"],
         "dishes": dishes,
     }
 
@@ -147,7 +154,7 @@ def day_orders(conn: sqlite3.Connection, meal_date: str) -> list[dict]:
         """
         SELECT o.id, o.meal_date, o.category, o.dish_name, o.created_at, o.updated_at,
                o.confirmed_at, o.email_status, o.email_error,
-               u.id AS user_id, u.name AS user_name, u.email AS user_email
+               u.id AS user_id, u.name AS user_name, u.email AS user_email, u.company AS company
           FROM orders o JOIN users u ON u.id = o.user_id
          WHERE o.meal_date = ?
          ORDER BY CASE o.category WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 ELSE 2 END,

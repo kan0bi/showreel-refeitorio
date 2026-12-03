@@ -1,7 +1,7 @@
 # SHOWREEL REFEITORIO
 
 Aplicação web progressiva (PWA) para reservas de almoço no refeitório:
-a cozinha publica a ementa (Carne, Peixe, Vegan), os colaboradores escolhem o prato até às **18h00 do dia anterior**,
+a cozinha publica a ementa (Carne, Peixe, Vegan), os colaboradores escolhem o prato até às **14h30 do dia útil anterior** (almoço de segunda → sexta às 14h30),
 confirmam a presença no próprio dia e a cozinha acompanha os confirmados em tempo real, com PDF final, impressão A4 e envio por email.
 
 ---
@@ -40,7 +40,7 @@ e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só
 1. **Cozinha** entra com `ADMIN_USER`/`ADMIN_PASS` (do `.env`) → *Ementas* → escolhe a data (por omissão, amanhã) e publica os pratos das 3 categorias (todas obrigatórias; pode haver vários pratos por categoria).
 2. **Colaborador** cria conta (nome, email, palavra-passe) → vê a ementa de amanhã → toca no prato → *Confirmar escolha*.
    O servidor gera logo um **PDF do pedido** (nome, data da refeição, categoria, prato, hora do registo), guarda uma cópia em `data/pdfs/pedidos/` e envia-o por email para `KITCHEN_EMAIL`.
-   Pode alterar ou cancelar até às 18h00 do dia anterior; depois disso o servidor recusa e a app mostra: *"O prazo para pedidos e alterações encerrou às 18h00 de …"*. (A regra é verificada **no servidor**, com o fuso horário de Lisboa.)
+   Pode alterar ou cancelar até às 14h30 do dia útil anterior; depois disso o servidor recusa e a app mostra: *"O prazo para pedidos e alterações encerrou às 14h30 de …"*. Na mesma hora a **lista de pedidos** do dia fica fechada e é **enviada automaticamente** à cozinha (PDF organizado por prato, por empresa e nominal; também no separador *Lista de pedidos*, para imprimir em A4). Hora configurável no `.env` (`ORDER_DEADLINE_TIME=14:30`, `DEADLINE_WEEKDAYS_ONLY=true`, `AUTO_ORDERS_LIST=true`). (A regra é verificada **no servidor**, com o fuso horário de Lisboa.)
 3. **No dia do almoço** o colaborador abre a app e toca no botão verde **CONFIRMAR O MEU ALMOÇO**.
 4. **Cozinha** → *Confirmados hoje*: contadores Carne/Peixe/Vegan/Total e listas atualizadas a cada 5 segundos.
    Botões: **Gerar PDF final**, **Imprimir (A4)** (abre o diálogo de impressão com layout A4) e **Enviar PDF por email**.
@@ -49,7 +49,7 @@ e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só
 
 | Acesso | Como entra | O que faz |
 |---|---|---|
-| **Colaborador** | cria conta no ecrã inicial (ou é criado pela Administração) | escolhe o prato, altera/cancela até às 18h00, confirma o almoço no dia |
+| **Colaborador** | cria conta no ecrã inicial (ou é criado pela Administração) | indica a empresa (Nova Imagem, Showreel ou Light Film), escolhe o prato, altera/cancela até às 14h30 do dia útil anterior, confirma o almoço no dia |
 | **Cozinha** | «Acesso da cozinha» com `ADMIN_USER`/`ADMIN_PASS` do `.env` **ou** com uma conta de cozinha criada pela Administração (email + palavra-passe) | ementas, confirmados em tempo real, PDF final, impressão A4, email |
 | **Administração** | link «Administração» com credenciais **confirmadas por email** (ou, opcionalmente, `SYSADMIN_USER`/`SYSADMIN_PASS` do `.env`) | tudo o que a cozinha faz **e ainda**: |
 
@@ -96,9 +96,10 @@ showreel-refeitorio/
 │   ├── db.py                  esquema SQLite e consultas
 │   ├── sysadmin.py            Administração: contas, contas de email, listas, testes de impressora
 │   ├── verify.py              confirmação por email das contas de Administração
+│   ├── orderlist.py           lista de pedidos para a cozinha (fecha e envia sozinha no prazo)
 │   ├── settings.py            conta de envio e emails de destino (app ou .env)
 │   ├── security.py            palavras-passe, sessões, limite de tentativas
-│   ├── timeutil.py            datas em português e regra das 18h00
+│   ├── timeutil.py            datas em português e prazo das 14h30 (dias úteis)
 │   ├── pdfs.py                PDF do pedido e PDF final de confirmados
 │   └── mailer.py              envio SMTP
 ├── static/
@@ -132,6 +133,8 @@ showreel-refeitorio/
 | GET | `/api/admin/day/{data}` (tempo real) | cozinha |
 | GET | `/api/admin/report/{data}/pdf` · POST `/api/admin/report/{data}/email` | cozinha |
 | GET | `/cozinha/imprimir?data=AAAA-MM-DD` (página A4 com diálogo de impressão) | cozinha |
+| GET · POST | `/api/admin/orders-list[/{data}]` (+ `/pdf`) · `/api/admin/orders-list/{data}/email` · GET `/cozinha/lista-pedidos?data=` (A4) | cozinha |
+| PUT | `/api/me/company` (empresa do colaborador) | colaborador |
 | POST | `/api/admin/orders/{id}/resend`, `/api/admin/test-email` | cozinha |
 | GET / DELETE | `/api/admin/users[/{id}]` | cozinha |
 | POST | `/api/auth/sysadmin-login` · `/api/auth/sysadmin-register` · `/api/auth/resend-confirmation` · GET `/api/auth/sysadmin-setup` | Administração |
