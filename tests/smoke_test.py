@@ -57,6 +57,49 @@ class FakeSMTP(socketserver.StreamRequestHandler):
                 self.wfile.write(b"250 OK\r\n")
 
 
+PRINTED: list[tuple[str, bytes]] = []  # (protocolo, documento) recebidos pelas impressoras falsas
+
+
+def start_fake_printers() -> tuple[int, int]:
+    """Uma impressora IPP falsa (HTTP) e uma RAW/9100 falsa, em portas livres. Devolve (porta_ipp, porta_raw)."""
+    import http.server
+    import struct as _st
+    from server import printers as P
+
+    class IPPHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            op = _st.unpack(">H", body[2:4])[0]
+            resp = _st.pack(">BBHI", 2, 0, 0, 1) + bytes([0x01])
+            resp += P._attr(P.T_CHARSET, "attributes-charset", "utf-8") + P._attr(P.T_LANG, "attributes-natural-language", "pt-pt")
+            if op == P.OP_GET_PRINTER_ATTRIBUTES:
+                resp += bytes([0x04]) + P._attr(P.T_NAME, "printer-name", "Cozinha-Teste")
+                resp += P._attr(P.T_TEXT, "printer-make-and-model", "Impressora Falsa 3000")
+                resp += P._attr(P.T_MIME, "document-format-supported", "application/pdf") + P._attr(P.T_MIME, "", "image/urf")
+            elif op == P.OP_PRINT_JOB:
+                PRINTED.append(("ipp", body[body.index(b"%PDF"):]))
+                resp += bytes([0x02]) + P._attr(P.T_INTEGER, "job-id", _st.pack(">i", 7))
+            resp += bytes([0x03])
+            self.send_response(200)
+            self.send_header("Content-Type", "application/ipp")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    class RawHandler(socketserver.StreamRequestHandler):
+        def handle(self):
+            PRINTED.append(("raw", self.rfile.read()))
+
+    ipp = http.server.ThreadingHTTPServer(("127.0.0.1", 0), IPPHandler)
+    raw = socketserver.ThreadingTCPServer(("127.0.0.1", 0), RawHandler)
+    for srv in (ipp, raw):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return ipp.server_address[1], raw.server_address[1]
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -163,9 +206,9 @@ def main():
     s, r = u.call("PUT", f"/api/orders/{tomorrow}", {"dish_id": tomorrow_menu["menu"]["dishes"]["carne"][0]["id"]})
     tomorrow_accepted = timeutil.orders_open(today + timedelta(days=1))
     if tomorrow_accepted:
-        check(s == 200, "antes das 18h00 o pedido para amanhã é aceite")
+        check(s == 200, "antes das 14h30 o pedido para amanhã é aceite")
     else:
-        check(s == 403 and "18h00" in r["detail"], "depois das 18h00 o pedido para amanhã é bloqueado com mensagem")
+        check(s == 403 and "14h30" in r["detail"], "depois das 14h30 o pedido para amanhã é bloqueado com mensagem")
 
     # Reserva para hoje (inserida diretamente, porque o prazo de hoje já passou)
     from server import db
@@ -276,6 +319,35 @@ def main():
     with open(Path(work) / "lista-pedidos.pdf", "wb") as f:
         f.write(olpdf)
 
+    print("Impressoras da rede")
+    from server import printers as _pr
+    ipp_port, raw_port = start_fake_printers()
+    found = _pr.scan("127.0.0.1/32", ipp_port=ipp_port, raw_port=raw_port)
+    check(len(found["printers"]) == 1 and found["printers"][0]["model"] == "Impressora Falsa 3000" and found["printers"][0]["pdf_ok"] is True,
+          "procura na rede encontra a impressora e lê o modelo (IPP)")
+    check(k.call("GET", "/api/sys/printers")[0] == 401, "só a Administração gere impressoras")
+    s, r = a.call("POST", "/api/sys/printers", {"host": "127.0.0.1", "port": ipp_port, "protocol": "ipp"})
+    check(s == 200 and r["printer"]["name"] == "Cozinha-Teste" and r["printer"]["is_default"] == 1, "adiciona impressora IPP (fica predefinida)")
+    s, r = a.call("POST", "/api/sys/printers", {"name": "Talões", "host": "127.0.0.1", "port": raw_port, "protocol": "raw"})
+    check(s == 200, "adiciona impressora RAW / 9100")
+    raw_id = r["printer"]["id"]
+    check(a.call("POST", "/api/sys/printers", {"host": "127.0.0.1", "port": free_port(), "protocol": "raw"})[0] == 400, "endereço sem impressora é recusado")
+    PRINTED.clear()
+    s, r = a.call("POST", f"/api/sys/printers/{raw_id}/test")
+    time.sleep(0.3)
+    check(s == 200 and PRINTED and PRINTED[-1][0] == "raw" and PRINTED[-1][1].startswith(b"%PDF"), "página de teste impressa pela porta 9100")
+    s, r = k.call("POST", "/api/admin/print", {"doc": "lista", "date": today.isoformat()})
+    time.sleep(0.3)
+    check(s == 200 and PRINTED[-1][0] == "ipp" and PRINTED[-1][1].startswith(b"%PDF"), "cozinha imprime a lista de pedidos na impressora predefinida (IPP)")
+    s, r = k.call("POST", "/api/admin/print", {"doc": "confirmados", "date": today.isoformat(), "printer_id": raw_id})
+    time.sleep(0.3)
+    check(s == 200 and PRINTED[-1][0] == "raw", "cozinha escolhe outra impressora")
+    check(a.call("PUT", "/api/sys/printers/settings", {"auto_print_list": True})[0] == 200, "ativa a impressão automática da lista")
+    n_before = len(PRINTED)
+    status = orderlist.auto_print(today.isoformat())
+    time.sleep(0.3)
+    check("impressa" in status and len(PRINTED) == n_before + 1, "lista impressa automaticamente quando o prazo fecha")
+
     print("Credenciais de Administração confirmadas por email")
     import re as _re
 
@@ -284,24 +356,30 @@ def main():
         body = msg.get_payload(decode=True).decode("utf-8")
         return _re.search(r"/confirmar-email\?token=([\w-]+)", body).group(1)
 
-    n = Client(base)
-    check(n.call("GET", "/api/auth/sysadmin-setup")[1]["can_create"] is True, "sem administradores confirmados: pode criar credenciais")
-    check(n.call("POST", "/api/auth/sysadmin-register", {"name": "Marta Admin", "email": "marta@exemplo.pt", "password": "curta"})[0] == 400, "palavra-passe curta é recusada")
+    from server import verify
+    setup = Client(base).call("GET", "/api/auth/sysadmin-setup")[1]
+    check(setup["initial_active"] is True and setup["can_create"] is False, "credenciais iniciais ativas; criação pública desligada")
+    check(Client(base).call("POST", "/api/auth/sysadmin-register", {"name": "Intruso", "email": "x@exemplo.pt", "password": "segura123"})[0] == 403, "ninguém cria administradores sem iniciar sessão")
+    check(a.call("GET", "/api/session")[1].get("initial") is True, "a sessão indica que se está a usar as credenciais iniciais")
+    check(a.call("POST", "/api/sys/users", {"name": "Marta Admin", "email": "marta@exemplo.pt", "password": "curta", "role": "sysadmin"})[0] == 400, "palavra-passe curta é recusada")
     before = len(RECEIVED)
-    s, r = n.call("POST", "/api/auth/sysadmin-register", {"name": "Marta Admin", "email": "marta@exemplo.pt", "password": "segura123"})
-    check(s == 200 and len(RECEIVED) == before + 1 and RECEIVED[-1]["To"] == "marta@exemplo.pt", "email de confirmação enviado para a própria pessoa")
+    s, r = a.call("POST", "/api/sys/users", {"name": "Marta Admin", "email": "marta@exemplo.pt", "password": "segura123", "role": "sysadmin"})
+    check(s == 200 and len(RECEIVED) == before + 1 and RECEIVED[-1]["To"] == "marta@exemplo.pt", "com as credenciais iniciais cria a conta; email de confirmação enviado")
+    n = Client(base)
     s, r = n.call("POST", "/api/auth/sysadmin-login", {"username": "marta@exemplo.pt", "password": "segura123"})
     check(s == 403 and r.get("unverified"), "antes de confirmar não entra")
+    check(a.call("GET", "/api/sys/users")[0] == 200, "até confirmar, as credenciais iniciais continuam a funcionar")
     old_token = last_link("marta@exemplo.pt")
     check(n.call("POST", "/api/auth/resend-confirmation", {"email": "marta@exemplo.pt"})[0] == 200, "reenvia email de confirmação")
     new_token = last_link("marta@exemplo.pt")
     check(new_token != old_token and n.call("GET", f"/confirmar-email?token={old_token}")[0] == 400, "link antigo deixa de valer")
     check(n.call("GET", f"/confirmar-email?token={new_token}")[0] == 200, "link de confirmação ativa a conta")
     check(n.call("GET", f"/confirmar-email?token={new_token}")[0] == 400, "link só pode ser usado uma vez")
-    check(n.call("POST", "/api/auth/sysadmin-login", {"username": "marta@exemplo.pt", "password": "segura123"})[0] == 200, "depois de confirmar entra na Administração")
+    check(Client(base).call("POST", "/api/auth/sysadmin-login", {"username": "administrador", "password": "mestre"})[0] == 401, "depois da confirmação as credenciais iniciais deixam de funcionar")
+    check(a.call("GET", "/api/sys/users")[0] == 401, "a sessão aberta com as credenciais iniciais é terminada")
+    check(Client(base).call("GET", "/api/auth/sysadmin-setup")[1]["initial_active"] is False, "credenciais iniciais desaparecem do ecrã de entrada")
+    check(n.call("POST", "/api/auth/sysadmin-login", {"username": "marta@exemplo.pt", "password": "segura123"})[0] == 200, "a nova conta entra na Administração")
     check(n.call("GET", "/api/sys/users")[0] == 200, "acede às funções de Administração")
-    check(Client(base).call("GET", "/api/auth/sysadmin-setup")[1]["can_create"] is False, "depois disso já ninguém cria credenciais no ecrã de entrada")
-    check(Client(base).call("POST", "/api/auth/sysadmin-register", {"name": "Intruso", "email": "x@exemplo.pt", "password": "segura123"})[0] == 403, "nova criação no ecrã de entrada é recusada")
     marta = next(x for x in n.call("GET", "/api/sys/users?role=sysadmin")[1]["users"] if x["email"] == "marta@exemplo.pt")
     check(n.call("DELETE", f"/api/sys/users/{marta['id']}")[0] == 400, "não pode remover a própria conta")
     before = len(RECEIVED)
@@ -311,6 +389,15 @@ def main():
     check(Client(base).call("GET", f"/confirmar-email?token={last_link('paulo@exemplo.pt')}")[0] == 200, "conta nova confirmada")
     check(Client(base).call("POST", "/api/auth/sysadmin-login", {"username": "paulo@exemplo.pt", "password": "segura123"})[0] == 200, "conta nova entra")
     check(Client(base).call("POST", "/api/auth/login", {"email": "paulo@exemplo.pt", "password": "segura123"})[0] == 403, "conta de Administração não entra como colaborador")
+    # recuperação (python main.py --repor-admin): credenciais iniciais novas, válidas até confirmar outra conta
+    ruser, rpass = verify.reset_initial()
+    check((Path(work) / "credenciais-iniciais.txt").exists(), "recuperação grava as credenciais iniciais num ficheiro")
+    r2 = Client(base)
+    check(r2.call("POST", "/api/auth/sysadmin-login", {"username": ruser, "password": rpass})[0] == 200, "recuperação: credenciais iniciais novas funcionam")
+    r2.call("POST", "/api/sys/users", {"name": "Rita Admin", "email": "rita@exemplo.pt", "password": "segura123", "role": "sysadmin"})
+    check(Client(base).call("GET", f"/confirmar-email?token={last_link('rita@exemplo.pt')}")[0] == 200, "nova conta confirmada")
+    check(Client(base).call("POST", "/api/auth/sysadmin-login", {"username": ruser, "password": rpass})[0] == 401, "e as credenciais iniciais voltam a desaparecer")
+    check(not (Path(work) / "credenciais-iniciais.txt").exists(), "ficheiro das credenciais iniciais apagado")
 
     with open(Path(work) / "lista-teste.pdf", "wb") as f:
         f.write(pdf2)

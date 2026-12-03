@@ -535,6 +535,7 @@
           <a class="btn" href="/api/admin/report/${date}/pdf" target="_blank" rel="noopener">📄 Gerar PDF final</a>
           <button class="btn btn-accent" id="k-print">🖨️ Imprimir (A4)</button>
           <button class="btn btn-outline" id="k-email">✉️ Enviar PDF por email</button>
+          ${netPrintButton("confirmados", date)}
         </div>
       </section>
       <div class="kitchen-layout" style="margin-top:16px">
@@ -547,6 +548,7 @@
       const w = window.open(`/cozinha/imprimir?data=${date}`, "_blank");
       if (!w) location.href = `/cozinha/imprimir?data=${date}`;
     };
+    bindNetPrint($app);
     const emailBtn = document.getElementById("k-email");
     emailBtn.onclick = async () => {
       setBusy(emailBtn, true, "A enviar…");
@@ -576,6 +578,36 @@
     };
     await refresh();
     state.timers.push(setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 5000));
+  }
+
+  // --- Impressão direta na impressora da rede (configurada na Administração)
+  function netPrintButton(doc, date) {
+    return `<button class="btn btn-outline" data-netprint="${doc}" data-date="${date}">🖨️ Impressora da rede</button>`;
+  }
+
+  function bindNetPrint(root) {
+    root.querySelectorAll("[data-netprint]").forEach((b) => {
+      b.onclick = async () => {
+        let list;
+        try { list = (await api("GET", "/api/admin/printers")).printers; } catch (e) { toast(e.message, "err"); return; }
+        if (!list.length) { toast("Ainda não há impressora de rede configurada (Administração → Impressora).", "err"); return; }
+        let printerId = (list.find((p) => p.is_default) || list[0]).id;
+        if (list.length > 1) {
+          const names = list.map((p, i) => `${i + 1}) ${p.name}${p.is_default ? " (predefinida)" : ""}`).join("\n");
+          const pick = prompt(`Em que impressora quer imprimir?\n${names}`, String(list.findIndex((p) => p.id === printerId) + 1));
+          if (pick === null) return;
+          const chosen = list[Number(pick) - 1];
+          if (!chosen) { toast("Escolha um número da lista.", "err"); return; }
+          printerId = chosen.id;
+        }
+        setBusy(b, true, "A imprimir…");
+        try {
+          const r = await api("POST", "/api/admin/print", { doc: b.dataset.netprint, date: b.dataset.date, printer_id: printerId });
+          toast(r.message, "ok");
+        } catch (e) { toast(e.message, "err"); }
+        setBusy(b, false);
+      };
+    });
   }
 
   // --- Lista de pedidos (organizada para a cozinha; fechada e enviada automaticamente no prazo)
@@ -608,6 +640,7 @@
             <button class="btn btn-accent" id="ol-print">🖨️ Imprimir lista (A4)</button>
             <a class="btn" href="/api/admin/orders-list/${d.meal_date}/pdf" target="_blank" rel="noopener">📄 PDF</a>
             <button class="btn btn-outline" id="ol-email">✉️ Enviar por email</button>
+            ${netPrintButton("lista", d.meal_date)}
           </div>
         </section>
         <div class="kitchen-layout" style="margin-top:16px">
@@ -632,6 +665,7 @@
         const w = window.open(`/cozinha/lista-pedidos?data=${d.meal_date}`, "_blank");
         if (!w) location.href = `/cozinha/lista-pedidos?data=${d.meal_date}`;
       };
+      bindNetPrint(body);
       const eb = document.getElementById("ol-email");
       eb.onclick = async () => {
         setBusy(eb, true, "A enviar…");
@@ -889,8 +923,8 @@
   }
 
   async function renderSysLogin(mode) {
-    let canCreate = false;
-    try { canCreate = (await api("GET", "/api/auth/sysadmin-setup")).can_create; } catch (e) { /* ignora */ }
+    let canCreate = false, initialActive = false;
+    try { const st = await api("GET", "/api/auth/sysadmin-setup"); canCreate = st.can_create; initialActive = st.initial_active; } catch (e) { /* ignora */ }
     if (mode !== "create" || !canCreate) mode = "login";
     $app.innerHTML = `
       <div class="auth-wrap">
@@ -909,7 +943,11 @@
             <label class="field"><span>Email ou utilizador</span><input class="input" name="username" autocomplete="username" required></label>
             <label class="field"><span>Palavra-passe</span><input class="input" name="password" type="password" autocomplete="current-password" required></label>
             <button class="btn btn-block" type="submit">Entrar na Administração</button>
-          </form>` : `
+          </form>
+          ${initialActive ? `<div class="notice notice-info" style="margin-top:14px"><span class="ico">🔑</span><div>
+            <b>Primeira vez?</b> Entre com as <b>credenciais iniciais</b>: utilizador <b>administrador</b> e a palavra-passe
+            mostrada no fim da instalação (também no ficheiro <code>credenciais-iniciais.txt</code> do servidor).
+            Depois crie a sua conta de Administração — quando confirmar o email, as credenciais iniciais deixam de funcionar.</div></div>` : ""}` : `
           <p class="small muted" style="margin-top:0">Crie as credenciais da primeira conta de Administração. Só ficam ativas depois de
             <b>confirmar o email</b> através do link que lhe vamos enviar.</p>
           <form id="sys-create">
@@ -963,6 +1001,14 @@
     };
   }
 
+  function initialBanner() {
+    if (!state.session || !state.session.initial) return "";
+    return `<div class="card" style="border:2px solid var(--accent);margin-bottom:16px"><div class="notice notice-warn"><span class="ico">🔑</span><div>
+      <b>Está a usar as credenciais iniciais.</b> Crie agora a sua conta de Administração (será confirmada por email).
+      Assim que o email for confirmado, as credenciais iniciais deixam de funcionar.
+      <div style="margin-top:10px"><a class="btn btn-accent btn-sm" href="#/admin/contas?novo=admin">➕ Criar a minha conta de Administração</a></div></div></div></div>`;
+  }
+
   function sysNav(tab) {
     const items = [
       ["listas", "📊 Listas de refeições"],
@@ -970,7 +1016,7 @@
       ["email", "✉️ Contas de email"],
       ["impressora", "🖨️ Impressora"],
     ];
-    return `<nav class="nav-tabs">${items.map(([k, l]) => `<a href="#/admin/${k}" class="${tab === k ? "active" : ""}">${l}</a>`).join("")}
+    return `${initialBanner()}<nav class="nav-tabs">${items.map(([k, l]) => `<a href="#/admin/${k}" class="${tab === k ? "active" : ""}">${l}</a>`).join("")}
       <a href="#/cozinha/confirmados">👩‍🍳 Painel da cozinha</a></nav>`;
   }
 
@@ -1107,6 +1153,7 @@
   // --- Contas de utilizadores
   async function sysAccounts(params) {
     const filter = params.get("tipo") || "";
+    const newAdmin = params.get("novo") === "admin";
     $app.innerHTML = `${sysNav("contas")}
       <div class="kitchen-layout">
         <section class="card" id="a-editor"></section>
@@ -1125,7 +1172,7 @@
 
     function editor(u) {
       const editing = !!u;
-      u = u || { name: "", email: "", role: "user", active: 1, company: "" };
+      u = u || { name: "", email: "", role: newAdmin ? "sysadmin" : "user", active: 1, company: "" };
       const el = document.getElementById("a-editor");
       el.innerHTML = `
         <div class="eyebrow">${editing ? "Editar conta" : "Nova conta"}</div>
@@ -1341,6 +1388,8 @@
       ["✅", "Relatório real de hoje", "Imprime o relatório de almoços confirmados de hoje, tal como a cozinha o vê.", `/cozinha/imprimir?data=${todayISO()}`, "btn-outline"],
     ];
     $app.innerHTML = `${sysNav("impressora")}
+      <section class="card" id="np-card" style="margin-bottom:16px"><div class="loading"><div class="spinner"></div></div></section>
+      <h2 style="margin:8px 2px 12px">Testes a partir deste browser</h2>
       <div class="grid printer-grid">
         ${tests.map(([ico, title, text, url, cls], i) => `
           <section class="card">
@@ -1360,6 +1409,96 @@
         </ul>
       </section>`;
     $app.querySelectorAll("[data-test]").forEach((b) => { b.onclick = () => open(tests[Number(b.dataset.test)][3]); });
+    networkPrinters();
+  }
+
+  // --- Impressoras da rede onde está o servidor
+  async function networkPrinters(scanResult) {
+    const card = document.getElementById("np-card");
+    if (!card) return;
+    let d;
+    try { d = await api("GET", "/api/sys/printers"); } catch (e) { card.innerHTML = `<p class="muted">${h(e.message)}</p>`; return; }
+    const pdfBadge = (v) => v === 1 || v === true ? `<span class="badge badge-open">aceita PDF</span>`
+      : v === 0 || v === false ? `<span class="badge badge-closed">PDF não indicado</span>` : `<span class="badge badge-muted">PDF por confirmar</span>`;
+    card.innerHTML = `
+      <div class="eyebrow">Impressão direta pelo servidor</div>
+      <h2>Impressoras da rede</h2>
+      <p class="small muted">O servidor (${h(d.server_ip)}) envia os PDFs diretamente para a impressora escolhida — sem diálogo de impressão.
+        A <b>predefinida</b> é usada pela cozinha no botão «Impressora da rede».</p>
+      <ul class="list">${d.printers.length ? d.printers.map((p) => `
+        <li style="flex-wrap:wrap"><div class="grow"><div class="title">${h(p.name)} ${p.is_default ? `<span class="badge badge-open">★ predefinida</span>` : ""} ${pdfBadge(p.pdf_ok)}</div>
+          <div class="sub">${h(p.host)}:${p.port} · ${p.protocol === "ipp" ? "IPP" : "RAW 9100"}${p.model ? " · " + h(p.model) : ""}</div></div>
+          <button class="btn btn-accent btn-sm" data-ptest="${p.id}">🖨️ Imprimir teste</button>
+          ${p.is_default ? "" : `<button class="btn btn-light btn-sm" data-pdef="${p.id}">Tornar predefinida</button>`}
+          <button class="btn btn-danger btn-sm" data-pdel="${p.id}">Remover</button></li>`).join("")
+        : `<li class="empty" style="display:block">Ainda não há impressoras configuradas. Procure na rede ou adicione pelo endereço IP.</li>`}</ul>
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="np-auto" ${d.auto_print_list ? "checked" : ""}>
+        Imprimir automaticamente a lista de pedidos na impressora predefinida quando o prazo fecha</label>
+      <div class="kitchen-layout" style="margin-top:14px">
+        <div>
+          <h3>Procurar na rede</h3>
+          <form id="np-scan" class="row">
+            <input class="input" name="network" value="${h((scanResult && scanResult.network) || d.network)}" style="flex:1;min-width:160px" aria-label="Rede">
+            <button class="btn" type="submit">🔎 Procurar impressoras</button>
+          </form>
+          <p class="small muted" style="margin-top:6px">Procura impressoras com IPP (porta 631) ou JetDirect (porta 9100). Demora alguns segundos.</p>
+          <div id="np-found">${scanResult ? (scanResult.printers.length ? `<ul class="list">${scanResult.printers.map((p, i) => `
+            <li><div class="grow"><div class="title">${h(p.name || p.host)} ${pdfBadge(p.pdf_ok)}</div>
+              <div class="sub">${h(p.host)} · ${p.ipp ? "IPP" : ""}${p.ipp && p.raw ? " + " : ""}${p.raw ? "RAW 9100" : ""}${p.model ? " · " + h(p.model) : ""}</div></div>
+              ${p.saved ? `<span class="badge badge-muted">já adicionada</span>` : `<button class="btn btn-accent btn-sm" data-padd="${i}">Adicionar</button>`}</li>`).join("")}</ul>`
+            : `<div class="notice notice-info"><span class="ico">ℹ️</span><div>Nenhuma impressora encontrada em ${h(scanResult.network)}. Confirme a rede ou adicione pelo IP.</div></div>`) : ""}</div>
+        </div>
+        <div>
+          <h3>Adicionar pelo endereço</h3>
+          <form id="np-add">
+            <label class="field"><span>Nome (opcional)</span><input class="input" name="name" placeholder="Ex.: Impressora da cozinha"></label>
+            <label class="field"><span>Endereço IP da impressora</span><input class="input" name="host" required placeholder="192.168.1.60"></label>
+            <label class="field"><span>Ligação</span><select class="input" name="protocol">
+              <option value="ipp">IPP — porta 631 (recomendado)</option><option value="raw">RAW / JetDirect — porta 9100</option></select></label>
+            <button class="btn btn-block" type="submit">➕ Adicionar impressora</button>
+          </form>
+        </div>
+      </div>`;
+    const reload = () => networkPrinters(scanResult);
+    card.querySelectorAll("[data-ptest]").forEach((b) => { b.onclick = async () => {
+      setBusy(b, true, "A enviar…");
+      try { const r = await api("POST", `/api/sys/printers/${b.dataset.ptest}/test`); toast(r.message, "ok"); } catch (e) { toast(e.message, "err"); }
+      setBusy(b, false); }; });
+    card.querySelectorAll("[data-pdef]").forEach((b) => { b.onclick = async () => {
+      try { const r = await api("PUT", `/api/sys/printers/${b.dataset.pdef}/default`); toast(r.message, "ok"); reload(); } catch (e) { toast(e.message, "err"); } }; });
+    card.querySelectorAll("[data-pdel]").forEach((b) => { b.onclick = async () => {
+      if (!confirm("Remover esta impressora?")) return;
+      try { const r = await api("DELETE", `/api/sys/printers/${b.dataset.pdel}`); toast(r.message, "ok"); reload(); } catch (e) { toast(e.message, "err"); } }; });
+    document.getElementById("np-auto").onchange = async (e) => {
+      try { const r = await api("PUT", "/api/sys/printers/settings", { auto_print_list: e.target.checked }); toast(r.message, "ok"); }
+      catch (err) { toast(err.message, "err"); e.target.checked = !e.target.checked; }
+    };
+    const scanForm = document.getElementById("np-scan");
+    scanForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const btn = scanForm.querySelector("button");
+      setBusy(btn, true, "A procurar…");
+      try { const r = await api("POST", "/api/sys/printers/scan", { network: scanForm.network.value }); networkPrinters(r); }
+      catch (e) { toast(e.message, "err"); setBusy(btn, false); }
+    };
+    card.querySelectorAll("[data-padd]").forEach((b) => { b.onclick = async () => {
+      const p = scanResult.printers[Number(b.dataset.padd)];
+      setBusy(b, true, "…");
+      try {
+        const r = await api("POST", "/api/sys/printers", { name: p.name, host: p.host, port: p.port, protocol: p.protocol, path: p.path });
+        toast(r.message, "ok"); p.saved = true; reload();
+      } catch (e) { toast(e.message, "err"); setBusy(b, false); } }; });
+    const addForm = document.getElementById("np-add");
+    addForm.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = Object.fromEntries(new FormData(addForm).entries());
+      const btn = addForm.querySelector("button");
+      setBusy(btn, true, "A ligar à impressora…");
+      try {
+        const r = await api("POST", "/api/sys/printers", { name: fd.name, host: fd.host, protocol: fd.protocol, port: fd.protocol === "raw" ? 9100 : 631 });
+        toast(r.message, "ok"); reload();
+      } catch (e) { toast(e.message, "err"); setBusy(btn, false); }
+    };
   }
 
   // ------------------------------------------------------------------ PWA

@@ -81,6 +81,22 @@ def send(meal_date: str, automatic: bool = False) -> tuple[str, list[str]]:
     return "enviada", sent
 
 
+def auto_print(meal_date: str) -> str:
+    """Se ativado na Administração, imprime a lista na impressora de rede predefinida."""
+    from . import printers
+    if settings.get_raw().get("auto_print_list") != "1":
+        return ""
+    data_pdf, _name, data = pdf(meal_date)
+    if data["totals"]["total"] == 0:
+        return ""
+    try:
+        p = printers.print_pdf(data_pdf, f"Lista de pedidos {timeutil.short_date(date.fromisoformat(meal_date))}")
+        return f" · impressa em «{p['name']}»"
+    except printers.PrintError as exc:
+        log.error("Impressão automática da lista de %s: %s", meal_date, exc)
+        return f" · impressão falhou: {exc}"
+
+
 def close_due_lists() -> list[str]:
     """Para cada dia cujo prazo já fechou e cuja lista ainda não foi tratada: gera e envia (uma só vez)."""
     if not config.AUTO_ORDERS_LIST:
@@ -104,6 +120,7 @@ def close_due_lists() -> list[str]:
         try:
             status, sent = send(meal_date, automatic=True)
             status = f"{status} para {', '.join(sent)}" if sent else status
+            status += auto_print(meal_date)
         except mailer.MailError as exc:
             status = f"erro: {exc}"
             log.error("Lista de %s: %s", meal_date, exc)

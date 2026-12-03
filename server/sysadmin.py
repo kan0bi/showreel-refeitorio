@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
-from . import config, db, mailer, pdfs, security, settings, timeutil, verify
+from . import config, db, mailer, pdfs, printers, security, settings, timeutil, verify
 from .app import _session, require_sysadmin
 from .db import CATEGORIES, CATEGORY_LABELS, ROLE_LABELS, ROLES
 
@@ -537,3 +537,83 @@ hr { border: 0; border-top: 1px dashed #000; }
 <link rel="stylesheet" href="/static/css/print.css"><style>{css}</style></head><body>{toolbar}{body}
 <script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script></body></html>"""
     return HTMLResponse(page)
+
+
+# =========================================================================== impressoras da rede
+
+class PrinterIn(BaseModel):
+    name: str = ""
+    host: str
+    port: int = 631
+    protocol: str = "ipp"
+    path: str = "/ipp/print"
+
+
+class ScanIn(BaseModel):
+    network: str = ""
+
+
+class PrintSettingsIn(BaseModel):
+    auto_print_list: bool = False
+
+
+def _auto_print_enabled() -> bool:
+    return settings.get_raw().get("auto_print_list") == "1"
+
+
+@router.get("/api/sys/printers")
+def list_printers(_: bool = Depends(require_sysadmin)):
+    return {"printers": printers.list_saved(), "network": printers.default_network(),
+            "server_ip": printers.local_ip(), "auto_print_list": _auto_print_enabled()}
+
+
+@router.post("/api/sys/printers/scan")
+def scan_printers(body: ScanIn, _: bool = Depends(require_sysadmin)):
+    try:
+        result = printers.scan(body.network or None)
+    except printers.PrintError as exc:
+        raise HTTPException(400, str(exc))
+    saved = {(p["host"], p["port"]) for p in printers.list_saved()}
+    for p in result["printers"]:
+        p["saved"] = (p["host"], p["port"]) in saved
+    return result
+
+
+@router.post("/api/sys/printers")
+def add_printer(body: PrinterIn, _: bool = Depends(require_sysadmin)):
+    if not (1 <= body.port <= 65535):
+        raise HTTPException(400, "Porta inválida.")
+    try:
+        p = printers.add(body.name, body.host, body.port, body.protocol, body.path)
+    except printers.PrintError as exc:
+        raise HTTPException(400, str(exc))
+    warn = " Atenção: esta impressora não indica suporte para PDF — faça uma impressão de teste." if p["pdf_ok"] == 0 else ""
+    return {"ok": True, "printer": p, "message": f"Impressora «{p['name']}» adicionada.{warn}"}
+
+
+@router.put("/api/sys/printers/settings")
+def save_print_settings(body: PrintSettingsIn, _: bool = Depends(require_sysadmin)):
+    settings.save({"auto_print_list": "1" if body.auto_print_list else "0"})
+    return {"ok": True, "message": "Impressão automática da lista de pedidos " +
+            ("ativada." if body.auto_print_list else "desativada.")}
+
+
+@router.put("/api/sys/printers/{printer_id}/default")
+def default_printer(printer_id: int, _: bool = Depends(require_sysadmin)):
+    printers.set_default(printer_id)
+    return {"ok": True, "message": "Impressora predefinida alterada."}
+
+
+@router.delete("/api/sys/printers/{printer_id}")
+def delete_printer(printer_id: int, _: bool = Depends(require_sysadmin)):
+    printers.remove(printer_id)
+    return {"ok": True, "message": "Impressora removida."}
+
+
+@router.post("/api/sys/printers/{printer_id}/test")
+def test_printer(printer_id: int, _: bool = Depends(require_sysadmin)):
+    try:
+        p = printers.print_pdf(pdfs.printer_test_pdf(), "Teste de impressora - Refeitorio", printer_id)
+    except printers.PrintError as exc:
+        raise HTTPException(502, str(exc))
+    return {"ok": True, "message": f"Página de teste enviada para «{p['name']}»."}

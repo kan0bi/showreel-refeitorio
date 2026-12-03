@@ -67,9 +67,11 @@ ADMIN_PASS = _env("ADMIN_PASS", "")
 # Perfil Administração (gestão de contas, emails, listas, testes de impressora)
 SYSADMIN_USER = _env("SYSADMIN_USER", "administrador")
 SYSADMIN_PASS = _env("SYSADMIN_PASS", "")
-# Permite criar as primeiras credenciais de Administração no ecrã de entrada (só enquanto não existir
-# nenhuma conta de Administração confirmada). Pôr "false" para desligar por completo.
-ADMIN_SETUP_OPEN = _bool("ADMIN_SETUP_OPEN", True)
+# Credenciais iniciais: se SYSADMIN_PASS estiver vazio, o servidor gera uma palavra-passe inicial
+# (data/credenciais-iniciais.txt). Servem só até existir uma conta de Administração confirmada por email.
+# (Opcional) permitir criar credenciais no ecrã de entrada sem iniciar sessão — desligado por segurança.
+# Nota: a antiga variável ADMIN_SETUP_OPEN deixou de ser usada.
+ADMIN_SETUP_OPEN = _bool("ADMIN_PUBLIC_SIGNUP", False)
 # Endereço público da app usado nos links de confirmação (ex.: https://refeitorio.empresa.pt).
 # Se vazio, usa o endereço com que o pedido chegou ao servidor.
 APP_URL = _env("APP_URL").rstrip("/")

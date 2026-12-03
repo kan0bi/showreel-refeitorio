@@ -117,6 +117,8 @@ def init() -> None:
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        from . import printers  # tabela das impressoras de rede
+        printers.init(conn)
         for table, columns in MIGRATIONS.items():
             existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
             for name, ddl in columns:

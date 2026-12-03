@@ -124,8 +124,8 @@ if [[ ! -f "$ENV_FILE" || $RECONFIG -eq 1 ]]; then
 ADMIN_USER='$ADMIN_USER'
 ADMIN_PASS='$ADMIN_PASS'
 
-# Administração: crie as credenciais na app (Administração → Criar credenciais), confirmadas por email.
-ADMIN_SETUP_OPEN=true
+# Administração: o servidor gera credenciais iniciais (mostradas no fim da instalação e em
+# data/credenciais-iniciais.txt). Servem só para criar a conta de Administração, confirmada por email.
 SYSADMIN_USER=administrador
 SYSADMIN_PASS=
 APP_URL='$APP_URL'
@@ -289,8 +289,22 @@ echo "   SHOWREEL REFEITORIO instalado com sucesso!"
 echo "  ════════════════════════════════════════════════════════════${C_0}"
 echo "   Abrir no browser:     http://${IP:-IP-DO-SERVIDOR}:$APP_PORT"
 echo "   Cozinha:              $(grep -E '^ADMIN_USER=' "$ENV_FILE" | cut -d= -f2 | tr -d "'")${SHOW_ADMIN_PASS:+  /  $SHOW_ADMIN_PASS}"
-echo "   Administração:        no ecrã inicial → «Administração» → «Criar credenciais»"
-echo "                         (a conta fica ativa depois de confirmar o email)"
+INITIAL_FILE="$INSTALL_DIR/data/credenciais-iniciais.txt"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -f "$INITIAL_FILE" ]] && break; sleep 1; done
+if [[ -f "$INITIAL_FILE" ]]; then
+  echo "${C_Y}   Administração — CREDENCIAIS INICIAIS (guarde-as):${C_0}"
+  echo "                         utilizador:    $(awk -F': +' '/^Utilizador/ {print $2}' "$INITIAL_FILE")"
+  echo "                         palavra-passe: $(awk -F': +' '/^Palavra-passe/ {print $2}' "$INITIAL_FILE")"
+  echo "                         Entre em «Administração» e crie a sua conta (confirmada por email);"
+  echo "                         depois disso estas credenciais deixam de funcionar."
+else
+  echo "   Administração:        entre com a sua conta de Administração (confirmada por email)."
+  if [[ "$MODE" == "docker" ]]; then
+    echo "                         Perdeu o acesso?  cd $INSTALL_DIR && docker compose exec refeitorio python main.py --repor-admin"
+  else
+    echo "                         Perdeu o acesso?  cd $INSTALL_DIR && runuser -u refeitorio -- .venv/bin/python main.py --repor-admin"
+  fi
+fi
 echo "   Configuração:         $ENV_FILE"
 echo "   Dados:                $INSTALL_DIR/data   ·   Cópias: $BACKUP_DIR"
 echo "   Atualizar:            volte a correr o comando de instalação no Proxmox e escolha «Atualizar»"

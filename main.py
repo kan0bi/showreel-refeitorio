@@ -237,12 +237,23 @@ def main() -> None:
     parser.add_argument("--rota", default="", help="ecrã a abrir na fotografia, ex.: /admin/email")
     parser.add_argument("--demo", action="store_true", help="modo de teste no browser com dados fictícios")
     parser.add_argument("--sem-browser", action="store_true", help="no modo de teste, não abrir o browser")
+    parser.add_argument("--repor-admin", action="store_true",
+                        help="gera credenciais iniciais de Administração novas (para recuperar o acesso) e termina")
     args = parser.parse_args()
 
     ensure_dependencies()
     if args.screenshot:
         w, h = (int(x) for x in args.size.lower().split("x"))
         sys.exit(screenshot(Path(args.screenshot).resolve(), w, h, args.perfil, args.rota))
+    if args.repor_admin:
+        load_dotenv(APP_DIR / ".env")
+        from server import db, verify
+        db.init()
+        user, password = verify.reset_initial()
+        print("Credenciais iniciais de Administração (válidas até confirmar uma nova conta de Administração):")
+        print(f"  Utilizador:    {user}")
+        print(f"  Palavra-passe: {password}")
+        return
     if args.demo:
         demo(args.port or 8000, open_browser=not args.sem_browser)
         return

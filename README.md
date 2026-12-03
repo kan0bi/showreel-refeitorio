@@ -54,14 +54,23 @@ e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só
 | **Administração** | link «Administração» com credenciais **confirmadas por email** (ou, opcionalmente, `SYSADMIN_USER`/`SYSADMIN_PASS` do `.env`) | tudo o que a cozinha faz **e ainda**: |
 
 **Credenciais de Administração (confirmação por email)**
-1. No primeiro acesso, em «Administração» → **Criar credenciais**, indique nome, email e palavra-passe (mín. 8 caracteres).
-2. A app envia um email com um **link de confirmação** (válido 48 h). Até o abrir, a conta não consegue entrar
-   (o ecrã de entrada oferece «Reenviar email de confirmação»).
-3. Assim que existir uma conta confirmada, a opção «Criar credenciais» desaparece do ecrã de entrada; novas contas de
-   Administração são criadas em **Administração → Contas** (tipo «Administração») e cada pessoa confirma o seu email da mesma forma.
-   Se o email de uma conta de Administração for alterado, tem de ser confirmado de novo.
-4. Para isto funcionar, o envio de email (SMTP) tem de estar configurado no `.env`. Em `APP_URL` pode indicar o endereço público
-   usado nos links (ex.: `https://refeitorio.empresa.pt`). Para fechar a criação no ecrã de entrada: `ADMIN_SETUP_OPEN=false`.
+1. **Credenciais iniciais.** No primeiro arranque, o servidor gera uma palavra-passe inicial para o utilizador **`administrador`**.
+   O instalador mostra-a no fim, e fica também no ficheiro `data/credenciais-iniciais.txt` e nos registos do servidor.
+   Em alternativa, pode defini-la no `.env` em `SYSADMIN_PASS`.
+2. Entre em «Administração» com essas credenciais. Aparece um aviso **«Está a usar as credenciais iniciais»**, com o botão
+   **Criar a minha conta de Administração** (nome, empresa opcional, email e palavra-passe com pelo menos 8 caracteres).
+3. A app envia para esse email um **link de confirmação**, válido 48 h. Até o abrir, a conta nova não consegue entrar, e no
+   ecrã de entrada há a opção «Reenviar email de confirmação».
+4. **Assim que o email é confirmado, as credenciais iniciais deixam de funcionar para sempre**: a sessão aberta com elas é
+   terminada, o ficheiro é apagado e o aviso desaparece do ecrã de entrada. Daí em diante, novas contas de Administração são
+   criadas em **Administração → Contas** (tipo «Administração»), e cada pessoa confirma o seu email da mesma forma.
+5. **Perdeu o acesso?** Dentro do contentor, na pasta `/opt/showreel-refeitorio`:
+   - no modo sem Docker: `runuser -u refeitorio -- .venv/bin/python main.py --repor-admin`;
+   - no modo Docker: `docker compose exec refeitorio python main.py --repor-admin`.
+
+   Estes comandos geram credenciais iniciais novas, que voltam a desaparecer quando uma conta de Administração confirmar o email.
+6. O envio de email (SMTP) tem de estar configurado. Em `APP_URL` pode indicar o endereço público usado nos links
+   (ex.: `https://refeitorio.empresa.pt`).
 
 A **Administração** tem 4 separadores:
 - **Listas de refeições** — escolhe um período (atalhos: hoje, amanhã, esta semana, próxima semana, este mês, mês passado),
@@ -71,8 +80,18 @@ A **Administração** tem 4 separadores:
 - **Contas de email** — define a **conta de envio** (SMTP, com atalhos para Microsoft 365 e Gmail; tem prioridade sobre o `.env`)
   e a **lista de emails que recebem**, escolhendo para cada um se recebe o PDF de cada pedido e/ou os relatórios e listas;
   envia um email de teste.
-- **Impressora** — página de teste A4 (margens, régua de 10 cm, cores, cinzentos, letras, acentos), o mesmo teste em PDF,
-  teste de talão 80 mm (impressoras térmicas) e impressão do relatório real de hoje.
+- **Impressora** — **impressoras da rede onde está o servidor**:
+  - **Procurar impressoras** na rede do servidor (ex.: `192.168.1.0/24`) ou **adicionar pelo endereço IP**. A ligação pode ser
+    **IPP** (porta 631, recomendada; lê o nome e o modelo e indica se a impressora aceita PDF) ou **RAW/JetDirect** (porta 9100).
+  - Pode marcar uma impressora como **predefinida**, **imprimir uma página de teste** a partir do servidor, ou removê-la.
+  - Opção **«Imprimir automaticamente a lista de pedidos quando o prazo fecha»**.
+  - A cozinha tem o botão **«🖨️ Impressora da rede»** em *Confirmados* e em *Lista de pedidos*: imprime diretamente, sem
+    diálogo. Se houver várias impressoras, pergunta qual quer usar.
+  - Continuam os testes feitos a partir do browser: página A4, PDF, talão de 80 mm e relatório real de hoje.
+
+  > A impressão direta envia o PDF tal como está. Use IPP sempre que possível. Pela porta 9100, só funciona em impressoras
+  > que aceitam PDF diretamente; se a página de teste não sair, use IPP ou o botão «Imprimir (A4)», que abre o diálogo do browser.
+  > No modo Docker, o servidor vê a rede interna do Docker: escreva à mão a rede da empresa no campo de procura.
 
 Extras incluídos: reenvio do email de um pedido (separador *Reservas*, mostra o estado de cada envio), lista/remoção de colaboradores,
 email de teste nas *Definições*, comprovativo PDF para o colaborador, proteção contra tentativas repetidas de login,

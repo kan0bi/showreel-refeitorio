@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, mailer, orderlist, pdfs, security, settings, timeutil, verify
+from . import config, db, mailer, orderlist, pdfs, printers, security, settings, timeutil, verify
 from .db import CATEGORIES, CATEGORY_LABELS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -30,9 +30,14 @@ async def lifespan(_app: FastAPI):
     task = asyncio.create_task(orderlist.scheduler())
     if not config.ADMIN_PASS:
         log.warning("ADMIN_PASS não definido: o acesso da cozinha está desativado.")
-    if not config.SYSADMIN_PASS and verify.setup_open():
-        log.warning("Ainda não há conta de Administração: crie-a em «Administração → Criar credenciais» "
-                    "(confirmação por email).")
+    created = verify.ensure_initial()
+    if created:
+        log.warning("Credenciais INICIAIS de Administração: utilizador «%s» · palavra-passe «%s» "
+                    "(guardadas em %s). Deixam de funcionar quando criar e confirmar a sua conta de Administração.",
+                    created[0], created[1], config.DATA_DIR / verify.INITIAL_FILE_NAME)
+    elif verify.initial_active():
+        log.warning("Ainda não há conta de Administração confirmada: entre com as credenciais iniciais "
+                    "(ver %s ou SYSADMIN_PASS no .env).", config.DATA_DIR / verify.INITIAL_FILE_NAME)
     if not settings.configured():
         log.warning("Email não configurado: os PDFs ficam guardados em %s", config.PDF_DIR)
     yield
@@ -102,7 +107,8 @@ def require_sysadmin(request: Request) -> bool:
 def _sysadmin_account_ok(user_id: int | None) -> bool:
     """Contas de Administração da base de dados têm de estar ativas e com o email confirmado."""
     if not user_id:
-        return True  # credenciais do .env (ou modo de teste)
+        # sessão aberta com as credenciais iniciais: só vale enquanto estas estiverem ativas
+        return config.DEMO_MODE or verify.initial_active()
     with db.session() as conn:
         return bool(conn.execute("SELECT 1 FROM users WHERE id = ? AND role = 'sysadmin' AND active = 1 "
                                  "AND email_verified = 1", (user_id,)).fetchone())
@@ -189,7 +195,8 @@ def get_session(request: Request):
             with db.session() as conn:
                 row = conn.execute("SELECT name FROM users WHERE id = ?", (uid,)).fetchone()
             name = row["name"] if row else name
-        return {**base, "role": "sysadmin", "user": {"name": name, "id": uid}}
+        return {**base, "role": "sysadmin", "user": {"name": name, "id": uid},
+                "initial": not uid and not config.DEMO_MODE}
     if data and data.get("r") == "admin" and _kitchen_account_ok(data.get("u")):
         name = "Cozinha"
         if data.get("u"):
@@ -280,8 +287,8 @@ def sysadmin_login(body: AdminLoginIn, request: Request, response: Response):
     ip = _client_ip(request)
     if security.too_many_attempts(ip):
         raise HTTPException(429, "Demasiadas tentativas. Aguarde alguns minutos.")
-    # 1) credenciais do .env (SYSADMIN_USER / SYSADMIN_PASS), se definidas
-    if security.check_sysadmin(body.username, body.password):
+    # 1) credenciais iniciais (só enquanto não houver conta de Administração confirmada por email)
+    if verify.check_initial(body.username, body.password):
         security.clear_failures(ip)
         _set_session(response, "sysadmin")
         return {"ok": True}
@@ -315,7 +322,7 @@ class EmailIn(BaseModel):
 
 @app.get("/api/auth/sysadmin-setup")
 def sysadmin_setup():
-    return {"can_create": verify.setup_open()}
+    return {"can_create": verify.setup_open(), "initial_active": verify.initial_active()}
 
 
 @app.post("/api/auth/sysadmin-register")
@@ -896,6 +903,38 @@ def orders_list_print(request: Request, data: str = ""):
 <footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · SHOWREEL REFEITORIO</footer></main>
 <script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script></body></html>"""
     return HTMLResponse(page)
+
+
+# --------------------------------------------------------------------------- impressora da rede (cozinha)
+
+class PrintIn(BaseModel):
+    doc: str            # "lista" (lista de pedidos) ou "confirmados" (relatório final)
+    date: str
+    printer_id: int | None = None
+
+
+@app.get("/api/admin/printers")
+def kitchen_printers(_: bool = Depends(require_admin)):
+    return {"printers": [{"id": p["id"], "name": p["name"], "is_default": p["is_default"], "pdf_ok": p["pdf_ok"]}
+                         for p in printers.list_saved()]}
+
+
+@app.post("/api/admin/print")
+def print_on_network(body: PrintIn, _: bool = Depends(require_admin)):
+    meal = _parse_date(body.date)
+    if body.doc == "lista":
+        data, _name, _info = orderlist.pdf(meal.isoformat())
+        job = f"Lista de pedidos {timeutil.short_date(meal)}"
+    elif body.doc == "confirmados":
+        data, _name = _report(meal)
+        job = f"Almocos confirmados {timeutil.short_date(meal)}"
+    else:
+        raise HTTPException(400, "Documento desconhecido.")
+    try:
+        p = printers.print_pdf(data, job, body.printer_id)
+    except printers.PrintError as exc:
+        raise HTTPException(502, str(exc))
+    return {"ok": True, "message": f"Enviado para a impressora «{p['name']}»."}
 
 
 # --------------------------------------------------------------------------- impressão A4
