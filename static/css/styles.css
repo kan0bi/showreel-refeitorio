@@ -68,6 +68,8 @@ p { margin: 0 0 .8em; }
 }
 .brand { display: flex; align-items: center; gap: 10px; color: #fff; text-decoration: none; }
 .brand-mark { width: 38px; height: 38px; color: var(--accent); flex: none; }
+/* logótipo SHOWREEL audiovisuais (PNG transparente), com a mesma altura do logótipo anterior */
+.brand-logo { display: block; height: 38px; width: auto; flex: none; }
 .brand-mark svg { width: 100%; height: 100%; }
 .brand-text { display: flex; flex-direction: column; line-height: 1; }
 .brand-text b { font-size: 1.15rem; letter-spacing: .14em; }
@@ -250,10 +252,15 @@ textarea.input { min-height: 80px; resize: vertical; }
 .confirmed-big small { display: block; font-weight: 500; color: #c9f5dc; font-size: .9rem; margin-top: 4px; }
 
 /* ---------- cozinha ---------- */
-.nav-tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 16px; scrollbar-width: none; }
+/* os separadores passam para a linha seguinte em vez de ficarem cortados à direita */
+.nav-tabs { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 4px; margin-bottom: 16px; }
 .nav-tabs a {
   flex: none; text-decoration: none; color: var(--ink); background: #fff; border-radius: 999px;
-  padding: 11px 18px; font-weight: 700; box-shadow: var(--shadow); font-size: .97rem;
+  padding: 11px 18px; font-weight: 700; box-shadow: var(--shadow); font-size: .97rem; white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .nav-tabs { gap: 6px; }
+  .nav-tabs a { padding: 9px 13px; font-size: .88rem; }
 }
 .nav-tabs a.active { background: var(--ink); color: var(--accent); }
 .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }

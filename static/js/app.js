@@ -982,7 +982,7 @@
         <div class="auth-hero">
           <div class="plate" aria-hidden="true">🛡️</div>
           <h1>Administração</h1>
-          <p class="muted">Contas, contas de email, listas de refeições e testes de impressora.</p>
+          <p class="muted">Acesso exclusivo com as credenciais da Administração.</p>
         </div>
         <div class="card">
           ${canCreate ? `<div class="tabs" role="tablist">

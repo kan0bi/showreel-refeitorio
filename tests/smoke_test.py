@@ -236,7 +236,7 @@ def main():
 
     tomorrow_menu = next(x for x in ov["upcoming"] if x["meal_date"] == tomorrow)
     s, r = u.call("PUT", f"/api/orders/{tomorrow}", {"dish_id": tomorrow_menu["menu"]["dishes"]["carne"][0]["id"]})
-    tomorrow_accepted = timeutil.orders_open(today + timedelta(days=1))
+    tomorrow_accepted = timeutil.orders_open(timeutil.parse_date(tomorrow))
     if tomorrow_accepted:
         check(s == 200, "antes das 15h00 o pedido para o próximo dia é aceite")
     else:

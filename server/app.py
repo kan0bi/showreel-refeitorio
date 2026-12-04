@@ -428,7 +428,7 @@ def confirm_email(token: str = ""):
     page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} — SHOWREEL REFEITORIO</title>
 <link rel="stylesheet" href="/static/css/styles.css"></head><body>
-<header class="topbar"><div class="topbar-inner"><a class="brand" href="/"><span class="brand-text"><b>SHOWREEL</b><i>REFEITORIO</i></span></a></div>
+<header class="topbar"><div class="topbar-inner"><a class="brand" href="/" aria-label="SHOWREEL REFEITORIO — início"><img class="brand-logo" src="/static/img/logo-showreel-branco.png" alt="SHOWREEL audiovisuais" width="151" height="38"></a></div>
 <div class="filmstrip"></div></header>
 <main class="container"><div class="auth-wrap"><div class="card center" style="margin-top:30px">
 <div style="font-size:3rem">{icon}</div><h1>{title}</h1><p>{html.escape(message)}</p>
