@@ -1,8 +1,9 @@
 """Lista de pedidos para a cozinha: organizada por prato e por empresa.
 
-Quando o prazo de um dia fecha (15h30 do dia útil anterior), a lista é gerada automaticamente,
-impressa de imediato na impressora de rede predefinida, guardada em data/pdfs/listas/
-e enviada por email às contas que recebem relatórios.
+Quando o prazo de um dia fecha (15h00 do dia útil anterior), a lista é gerada automaticamente,
+guardada em data/pdfs/listas/ e enviada por email às contas que recebem relatórios.
+Às 15h30 desse mesmo dia (AUTO_PRINT_TIME) a lista sai na impressora de rede predefinida — só a do
+dia cujos pedidos fecharam nesse dia.
 """
 from __future__ import annotations
 
@@ -114,11 +115,50 @@ def auto_print(meal_date: str) -> str:
 PRINT_WINDOW = timedelta(hours=3)
 
 
-def print_due(meal: date) -> bool:
-    """A impressão automática é só para o dia cujo prazo fechou HOJE, nas horas a seguir ao fecho."""
+def print_time_for(meal: date):
+    """Hora da impressão automática: 15h30 (AUTO_PRINT_TIME) do dia em que os pedidos fecham."""
     deadline = timeutil.deadline_for(meal)
+    return deadline.replace(hour=config.AUTO_PRINT_HOUR, minute=config.AUTO_PRINT_MINUTE)
+
+
+def print_due(meal: date) -> bool:
+    """Imprime-se só o dia cujos pedidos fecharam HOJE, a partir das 15h30 (e até 3 horas depois, caso o
+    servidor estivesse desligado à hora certa). Listas de outros dias nunca saem sozinhas na impressora."""
+    at = print_time_for(meal)
     now = timeutil.now()
-    return deadline.date() == now.date() and deadline <= now < deadline + PRINT_WINDOW
+    return at.date() == now.date() and at <= now < at + PRINT_WINDOW
+
+
+def print_due_lists() -> list[str]:
+    """Às 15h30: imprime (uma só vez) a lista do dia cujos pedidos fecharam hoje."""
+    if not config.AUTO_ORDERS_LIST or not auto_print_enabled():
+        return []
+    today = timeutil.today().isoformat()
+    with db.session() as conn:
+        rows = conn.execute("SELECT meal_date FROM menus WHERE meal_date > ? AND list_printed_at = '' "
+                            "ORDER BY meal_date", (today,)).fetchall()
+    done = []
+    for r in rows:
+        meal_date = r["meal_date"]
+        meal = date.fromisoformat(meal_date)
+        if not timeutil.is_meal_day(meal) or not print_due(meal):
+            continue
+        with db.session() as conn:  # reserva antes de imprimir, para nunca imprimir duas vezes
+            claimed = conn.execute("UPDATE menus SET list_printed_at = ? WHERE meal_date = ? AND list_printed_at = ''",
+                                   (timeutil.iso_now(), meal_date)).rowcount
+        if not claimed:
+            continue
+        try:
+            printed = auto_print(meal_date)
+        except Exception as exc:  # nunca deixar o agendador parar
+            printed = f" · impressão falhou: {exc}"
+            log.exception("Impressão da lista de %s", meal_date)
+        if printed:
+            with db.session() as conn:
+                conn.execute("UPDATE menus SET list_status = substr(list_status || ?, 1, 300) WHERE meal_date = ?",
+                             (printed, meal_date))
+        done.append(meal_date)
+    return done
 
 
 def close_due_lists() -> list[str]:
@@ -142,19 +182,12 @@ def close_due_lists() -> list[str]:
                                    (timeutil.iso_now(), meal_date)).rowcount
         if not claimed:
             continue
-        # 1) imprimir logo — não depende do email. Só se imprime o dia cujos pedidos acabaram de fechar
-        #    (hoje às 15h30); listas atrasadas (ex.: servidor desligado à hora do fecho, ementa publicada
-        #    depois do prazo) são enviadas por email mas não saem na impressora.
+        # A impressão é à parte, às 15h30 (print_due_lists). Listas atrasadas (ex.: servidor desligado à hora
+        # do fecho, ementa publicada depois do prazo) seguem por email mas não saem sozinhas na impressora.
         printed = ""
-        if print_due(meal):
-            try:
-                printed = auto_print(meal_date)
-            except Exception as exc:  # nunca deixar o agendador parar
-                printed = f" · impressão falhou: {exc}"
-                log.exception("Impressão da lista de %s", meal_date)
-        elif auto_print_enabled():
+        if auto_print_enabled() and print_time_for(meal).date() != timeutil.now().date():
             printed = " · não impressa automaticamente (o prazo não fechou hoje)"
-        # 2) guardar e enviar por email
+        # guardar e enviar por email
         try:
             status, sent = send(meal_date, automatic=True)
             status = f"{status} para {', '.join(sent)}" if sent else status
@@ -173,11 +206,15 @@ def close_due_lists() -> list[str]:
 
 
 async def scheduler() -> None:
-    """Verifica no início de cada minuto se algum prazo fechou (ex.: às 15:30:01 a lista já sai na impressora)."""
+    """No início de cada minuto: às 15:00:01 fecha e envia a lista por email; às 15:30:01 sai na impressora."""
     while True:
         try:
             await asyncio.to_thread(close_due_lists)
         except Exception:
             log.exception("Agendador da lista de pedidos")
+        try:
+            await asyncio.to_thread(print_due_lists)
+        except Exception:
+            log.exception("Impressão automática da lista de pedidos")
         now = timeutil.now()
         await asyncio.sleep(max(1.0, 61 - now.second - now.microsecond / 1_000_000))

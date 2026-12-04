@@ -37,22 +37,29 @@ PDF_DIR = DATA_DIR / "pdfs"
 
 # Fuso horário e regras de negócio
 TIMEZONE = _env("APP_TIMEZONE", "Europe/Lisbon")
-# Hora limite dos pedidos: 15h30 do dia útil anterior ao almoço (ex.: almoço de segunda → sexta às 15h30).
+# Hora limite dos pedidos: 15h00 do dia útil anterior ao almoço (ex.: almoço de segunda → sexta às 15h00).
 # Notas: a antiga variável ORDER_DEADLINE_HOUR (18h00) deixou de ser usada; o valor antigo 14:30 no .env
-# (ou 15:00) é atualizado para 15:30 pelo instalador quando se instala uma versão nova.
-def _deadline_time() -> tuple[int, int]:
-    raw = _env("ORDER_DEADLINE_TIME", "15:30").replace("h", ":")
+# (ou 15:30) é atualizado para 15:00 pelo instalador quando se instala uma versão nova.
+def _clock(name: str, default: tuple[int, int]) -> tuple[int, int]:
+    raw = _env(name, f"{default[0]}:{default[1]:02d}").replace("h", ":")
     try:
         hour, minute = (int(x) for x in (raw.split(":") + ["0"])[:2])
         if 0 <= hour <= 23 and 0 <= minute <= 59:
             return hour, minute
     except ValueError:
         pass
-    return 15, 30
+    return default
 
 
-ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE = _deadline_time()
+ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE = _clock("ORDER_DEADLINE_TIME", (15, 0))
 ORDER_DEADLINE_LABEL = f"{ORDER_DEADLINE_HOUR}h{ORDER_DEADLINE_MINUTE:02d}"
+# Hora da impressão automática da lista de pedidos (no mesmo dia em que os pedidos fecham).
+# Por omissão 15h30: os pedidos fecham às 15h00, a lista segue logo por email e sai na impressora às 15h30.
+# Se for mais cedo do que o prazo, imprime-se na hora do prazo.
+AUTO_PRINT_HOUR, AUTO_PRINT_MINUTE = _clock("AUTO_PRINT_TIME", (15, 30))
+if (AUTO_PRINT_HOUR, AUTO_PRINT_MINUTE) < (ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE):
+    AUTO_PRINT_HOUR, AUTO_PRINT_MINUTE = ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE
+AUTO_PRINT_LABEL = f"{AUTO_PRINT_HOUR}h{AUTO_PRINT_MINUTE:02d}"
 # true = o prazo é sempre num dia útil (segunda a sexta); false = simplesmente o dia anterior
 DEADLINE_WEEKDAYS_ONLY = _bool("DEADLINE_WEEKDAYS_ONLY", True)
 # Envio automático da lista de pedidos à cozinha quando o prazo fecha

@@ -28,7 +28,7 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
-    # Versão 2: a lista de pedidos passa a ser impressa automaticamente às 15h30 (ativado uma única vez;
+    # Versão 2: a lista de pedidos passa a ser impressa automaticamente às 15h00 (ativado uma única vez;
     # depois disso respeita-se o que a Administração escolher).
     if settings.get_raw().get("auto_print_v2") != "1":
         settings.save({"auto_print_list": "1", "auto_print_v2": "1"})
@@ -210,6 +210,7 @@ def get_session(request: Request):
     data = _session(request)
     today = timeutil.today()
     base = {"deadline_hour": config.ORDER_DEADLINE_HOUR, "deadline_label": config.ORDER_DEADLINE_LABEL,
+            "print_label": config.AUTO_PRINT_LABEL,
             "deadline_weekdays": config.DEADLINE_WEEKDAYS_ONLY, "companies": list(config.COMPANIES),
             "categories": [{"key": c, "label": CATEGORY_LABELS[c], "max": CATEGORY_LIMITS[c]} for c in CATEGORIES],
             "today": today.isoformat(), "next_meal_day": timeutil.next_meal_day(today).isoformat(),
@@ -300,20 +301,25 @@ def admin_login(body: AdminLoginIn, request: Request, response: Response):
         security.clear_failures(ip)
         _set_session(response, "admin")
         return {"ok": True}
-    # 2) contas de cozinha criadas na Administração (entram com o email)
+    # 2) contas de cozinha criadas na Administração e também as contas de Administração (entram com o email)
     with db.session() as conn:
-        user = conn.execute("SELECT * FROM users WHERE email = ? AND role = 'kitchen'",
+        user = conn.execute("SELECT * FROM users WHERE email = ? AND role IN ('kitchen', 'sysadmin')",
                             (body.username.strip().lower(),)).fetchone()
     if user and security.verify_password(body.password, user["password_hash"]):
         security.clear_failures(ip)
+        kind = "de Administração" if user["role"] == "sysadmin" else "da cozinha"
         if not user["active"]:
-            raise HTTPException(403, "Esta conta da cozinha está desativada.")
+            raise HTTPException(403, f"Esta conta {kind} está desativada.")
         if not user["email_verified"]:
             return JSONResponse(status_code=403, content={
-                "detail": "Esta conta da cozinha ainda não foi confirmada. Abra o link que enviámos para o seu email "
+                "detail": f"Esta conta {kind} ainda não foi confirmada. Abra o link que enviámos para o seu email "
                           "ou peça um novo email.", "unverified": True, "email": user["email"]})
+        if user["role"] == "sysadmin":
+            # a Administração entra no painel da cozinha com as suas credenciais e mantém todos os acessos
+            _set_session(response, "sysadmin", user["id"])
+            return {"ok": True, "role": "sysadmin"}
         _set_session(response, "admin", user["id"])
-        return {"ok": True}
+        return {"ok": True, "role": "admin"}
     security.register_failure(ip)
     raise HTTPException(401, "Credenciais da cozinha incorretas.")
 
@@ -739,6 +745,7 @@ def admin_status(_: bool = Depends(require_admin)):
         "today": timeutil.today().isoformat(),
         "tomorrow": timeutil.next_meal_day().isoformat(),
         "auto_print_list": orderlist.auto_print_enabled(),
+        "print_label": config.AUTO_PRINT_LABEL,
         "printers": len(printers.list_saved()),
         "server_time": timeutil.iso_now(),
     }
@@ -998,7 +1005,9 @@ def orders_list_email(meal_date: str, _: bool = Depends(require_admin)):
 
 def _total_boxes(t: dict) -> str:
     """Caixas de totais das páginas de impressão (uma por categoria + total)."""
-    return ("".join(f"<div class='box {c}'><span>{CATEGORY_LABELS[c]}</span><b>{t.get(c, 0)}</b></div>" for c in CATEGORIES)
+    return ("".join(f"<div class='box {css}'><span>{label}</span><b>{t.get(key, 0)}</b>"
+                    + (f"<small>{db.box_note(t, key)}</small>" if db.box_note(t, key) else "") + "</div>"
+                    for key, label, css in db.BOXES)
             + f"<div class='box total'><span>Total</span><b>{t.get('total', 0)}</b></div>")
 
 

@@ -333,6 +333,7 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
             d["confirmed"] += 1
             confirmed += 1
         r["long_date"] = timeutil.long_date(date.fromisoformat(r["meal_date"]))
+    totals.update(db.meat_counts(rows))
 
     parts = [f"{timeutil.short_date(start)} a {timeutil.short_date(end)}"]
     if category in CATEGORIES:
@@ -450,7 +451,9 @@ def print_list(request: Request):
                         + f"<td><b>{c['total']}</b></td></tr>" for c in data["per_company"]) \
         or f"<tr><td colspan='{len(CATEGORIES) + 2}' class='empty'>—</td></tr>"
     cat_th = "".join(f"<th>{CATEGORY_LABELS[c]}</th>" for c in CATEGORIES)
-    boxes = ("".join(f"<div class='box {c}'><span>{CATEGORY_LABELS[c]}</span><b>{t[c]}</b></div>" for c in CATEGORIES)
+    boxes = ("".join(f"<div class='box {css}'><span>{label}</span><b>{t.get(key, 0)}</b>"
+                     + (f"<small>{db.box_note(t, key)}</small>" if db.box_note(t, key) else "") + "</div>"
+                     for key, label, css in db.BOXES)
              + f"<div class='box total'><span>Total</span><b>{t['total']}</b></div>")
     qs = urlencode({k: v for k, v in request.query_params.items()})
     page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">

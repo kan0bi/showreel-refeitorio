@@ -1,7 +1,7 @@
 """Datas, horas, feriados e a regra do prazo (sempre no fuso de Lisboa).
 
 Só há almoços de segunda a sexta-feira, exceto feriados (nacionais + os que a Administração acrescentar).
-O prazo para pedir é às 15h30 (configurável) do dia útil anterior ao almoço.
+O prazo para pedir é às 15h00 (configurável) do dia útil anterior ao almoço.
 """
 from __future__ import annotations
 
@@ -96,10 +96,15 @@ def _extras() -> tuple[list[dict], bool]:
             with db.session() as conn:
                 rows = {r["key"]: r["value"] for r in conn.execute(
                     "SELECT key, value FROM settings WHERE key IN ('extra_holidays','holiday_carnaval')").fetchall()}
+        except Exception:
+            # base de dados ocupada ou ainda não criada: usa o que já estava em memória e tenta de novo na próxima vez
+            # (nunca guardar uma lista vazia por engano — os feriados acrescentados «desapareciam» durante 30 s)
+            return _extra_cache["items"], _extra_cache["carnaval"]
+        try:
             items = json.loads(rows.get("extra_holidays") or "[]")
-            carnaval = rows.get("holiday_carnaval") == "1"
-        except Exception:  # base de dados ainda não criada, ou valor inválido
-            pass
+        except ValueError:
+            items = []
+        carnaval = rows.get("holiday_carnaval") == "1"
         with _extra_lock:
             if gen != _extra_cache["gen"]:
                 return items, carnaval  # entretanto houve alterações: usa o que leu, sem guardar em memória
@@ -154,8 +159,8 @@ def next_meal_day(after: date | None = None) -> date:
 # =========================================================================== prazo dos pedidos
 
 def deadline_for(meal_date: date) -> datetime:
-    """Prazo: 15h30 (configurável) do dia útil anterior à refeição — salta fins de semana e feriados.
-    Ex.: almoço de terça → segunda às 15h30; almoço de segunda → sexta às 15h30."""
+    """Prazo: 15h00 (configurável) do dia útil anterior à refeição — salta fins de semana e feriados.
+    Ex.: almoço de terça → segunda às 15h00; almoço de segunda → sexta às 15h00."""
     previous = meal_date - timedelta(days=1)
     if config.DEADLINE_WEEKDAYS_ONLY:
         for _ in range(40):

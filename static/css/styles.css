@@ -327,7 +327,8 @@ table.data td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertica
 @media (min-width: 720px) {
   .container { padding: 28px 24px 48px; }
   .card { padding: 24px; }
-  .stats { grid-template-columns: repeat(5, 1fr); }
+  .stats { grid-template-columns: repeat(6, 1fr); }
+  .stats .stat > span { letter-spacing: .05em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .topbar-user .who { display: inline; }
   .actions { grid-template-columns: 1fr 1fr; }
   .actions.single { grid-template-columns: 1fr; }
@@ -422,3 +423,8 @@ a.who { color: inherit; text-decoration: none; }
 .install-steps li { margin-bottom: 6px; }
 .kbd { display: inline-block; padding: 0 6px; border-radius: 6px; background: #f1efe9; border: 1px solid #e0ddd4; font-size: .9em; line-height: 1.45; }
 .btn-link { background: none; border: 0; padding: 8px 0 0; color: var(--muted, #6e727c); text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* caixa da carne branca (cor própria) */
+:root { --carne-branca: #d97706; }
+.stat.carne_branca { background: var(--carne-branca); }
+.stat .box-note { display: block; margin-top: 4px; font-size: .72rem; opacity: .9; }

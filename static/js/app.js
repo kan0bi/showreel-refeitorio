@@ -44,7 +44,7 @@
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
   const deadlineText = () => {
     const s = state.session || {};
-    return `${s.deadline_label || "15h30"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
+    return `${s.deadline_label || "15h00"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
   };
   const companyOptions = (selected, name = "company") => ((state.session && state.session.companies) || ["Nova Imagem", "Showreel", "Light Film"])
     .map((c) => `<label class="company-opt"><input type="radio" name="${name}" value="${h(c)}" ${selected === c ? "checked" : ""} required><span>${h(c)}</span></label>`).join("");
@@ -311,7 +311,7 @@
         <div class="auth-hero">
           <div class="plate" aria-hidden="true">👩‍🍳</div>
           <h1>Painel da cozinha</h1>
-          <p class="muted">Acesso exclusivo com as credenciais da cozinha.</p>
+          <p class="muted">Acesso exclusivo com as credenciais da cozinha ou da Administração.</p>
         </div>
         <div class="card">
           <form id="admin-form">
@@ -355,7 +355,7 @@
     });
     drawUserHome();
 
-    // Atualiza automaticamente quando chega a hora limite (15h30) de alguma ementa aberta.
+    // Atualiza automaticamente quando chega a hora limite (15h00) de alguma ementa aberta.
     const offset = Date.parse(ov.server_time) - Date.now();
     ov.upcoming.filter((u) => u.open).forEach((u) => {
       const ms = Date.parse(u.deadline) - (Date.now() + offset) + 1000;
@@ -566,9 +566,15 @@
   const catTh = () => CATS.map((c) => `<th>${CAT_LABEL[c]}</th>`).join("");
   const catTd = (row) => CATS.map((c) => `<td>${row[c] || 0}</td>`).join("");
 
+  // Caixas coloridas dos totais: a Carne tem duas caixas (carne vermelha e carne branca)
+  const BOXES = [["carne_vermelha", "Carne vermelha", "carne"], ["carne_branca", "Carne branca", "carne_branca"],
+    ["peixe", "Peixe", "peixe"], ["vegan", "Vegan", "vegan"], ["dieta", "Dieta", "dieta"]];
+  const boxNote = (t, key) => (key === "carne_vermelha" && t && t.carne_outros
+    ? `<small class="box-note">+ ${t.carne_outros} de carne sem tipo (ementas antigas)</small>` : "");
+
   function statsHtml(confirmed, reserved, showOf) {
     return `<div class="stats">
-      ${CATS.map((c) => `<div class="stat ${c}"><span>${CAT_LABEL[c]}</span><b>${confirmed[c] || 0}</b>${showOf ? `<small>de ${reserved[c] || 0} reservas</small>` : ""}</div>`).join("")}
+      ${BOXES.map(([k, label, css]) => `<div class="stat ${css}"><span>${label}</span><b>${confirmed[k] || 0}</b>${showOf ? `<small>de ${reserved[k] || 0} reservas</small>` : ""}${boxNote(confirmed, k)}</div>`).join("")}
       <div class="stat total"><span>Total</span><b>${confirmed.total}</b>${showOf ? `<small>de ${reserved.total} reservas</small>` : ""}</div>
     </div>`;
   }
@@ -679,7 +685,7 @@
         ? (d.list_sent_at
           ? `<div class="notice notice-ok"><span class="ico">✅</span><div>Pedidos fechados (${h(d.deadline_text)}). Lista gerada automaticamente em ${dateTimeOf(d.list_sent_at)} — ${h(d.list_status)}.</div></div>`
           : `<div class="notice notice-ok"><span class="ico">🔒</span><div>Pedidos fechados (${h(d.deadline_text)}). A lista está completa.</div></div>`)
-        : `<div class="notice notice-warn"><span class="ico">⏳</span><div>Pedidos ainda abertos até <b>${h(d.deadline_text)}</b>. Nessa hora a lista fecha, é impressa de imediato na impressora da rede e enviada por email à cozinha.</div></div>`;
+        : `<div class="notice notice-warn"><span class="ico">⏳</span><div>Pedidos ainda abertos até <b>${h(d.deadline_text)}</b>. Nessa hora a lista fecha e é enviada por email à cozinha; às ${h((state.session && state.session.print_label) || "15h30")} sai na impressora da rede.</div></div>`;
       body.innerHTML = `
         <section class="card">
           <div class="row">
@@ -947,7 +953,7 @@
         <li><div class="grow"><div class="title">Email da cozinha</div><div class="sub">${h(d.kitchen_email || "—")}</div></div></li>
         <li><div class="grow"><div class="title">Hora limite dos pedidos</div><div class="sub">${h(d.deadline_label)} do dia útil anterior (${h(d.timezone)}) — ex.: almoço de segunda → sexta às ${h(d.deadline_label)}</div></div></li>
         <li><div class="grow"><div class="title">Impressão automática da lista de pedidos</div><div class="sub">${d.auto_print_list
-          ? (d.printers ? `Às ${h(d.deadline_label)} a lista é impressa de imediato na impressora da rede predefinida.` : "Ligada, mas ainda não há impressora da rede configurada (Administração → Impressora).")
+          ? (d.printers ? `Às ${h(d.print_label)} a lista do dia que fechou às ${h(d.deadline_label)} sai na impressora da rede predefinida.` : "Ligada, mas ainda não há impressora da rede configurada (Administração → Impressora).")
           : "Desligada (Administração → Impressora)."}</div></div>
           <span class="badge ${d.auto_print_list && d.printers ? "badge-open" : "badge-closed"}">${d.auto_print_list && d.printers ? "ativa" : "inativa"}</span></li>
         <li><div class="grow"><div class="title">Dias com almoço</div><div class="sub">Segunda a sexta-feira, exceto feriados</div></div></li>
@@ -1173,7 +1179,7 @@
         <section class="card">
           <div class="row"><div><div class="eyebrow">Resultado</div><h2 style="margin:0">${h(d.label)}</h2></div></div>
           <div class="stats" style="margin-top:14px">
-            ${CATS.map((c) => `<div class="stat ${c}"><span>${CAT_LABEL[c]}</span><b>${t[c] || 0}</b></div>`).join("")}
+            ${BOXES.map(([k, label, css]) => `<div class="stat ${css}"><span>${label}</span><b>${t[k] || 0}</b>${boxNote(t, k)}</div>`).join("")}
             <div class="stat total"><span>Total</span><b>${t.total}</b><small>${t.confirmed} confirmadas</small></div>
           </div>
           <div class="actions" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
@@ -1503,7 +1509,8 @@
           <button class="btn btn-danger btn-sm" data-pdel="${p.id}">Remover</button></li>`).join("")
         : `<li class="empty" style="display:block">Ainda não há impressoras configuradas. Procure na rede ou adicione pelo endereço IP.</li>`}</ul>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="np-auto" ${d.auto_print_list ? "checked" : ""}>
-        Imprimir de imediato a lista de pedidos na impressora predefinida quando os pedidos fecham (às ${h((state.session && state.session.deadline_label) || "15h30")})</label>
+        Imprimir automaticamente a lista de pedidos na impressora predefinida às ${h((state.session && state.session.print_label) || "15h30")}
+        (os pedidos fecham às ${h((state.session && state.session.deadline_label) || "15h00")}; só a lista do dia que fecha)</label>
       <div class="kitchen-layout" style="margin-top:14px">
         <div>
           <h3>Procurar na rede</h3>

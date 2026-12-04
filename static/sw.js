@@ -1,6 +1,6 @@
 /* Service worker básico: guarda a "casca" da app para abrir rapidamente e funcionar sem rede.
    Os dados (/api) vão sempre ao servidor — nunca ficam em cache. */
-const CACHE = "refeitorio-v8";
+const CACHE = "refeitorio-v10";
 const SHELL = [
   "/",
   "/static/css/styles.css",

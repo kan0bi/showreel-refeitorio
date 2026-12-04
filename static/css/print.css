@@ -16,11 +16,11 @@ body { margin: 0; font-family: "Segoe UI", system-ui, Arial, sans-serif; color: 
 h1 { font-size: 20pt; margin: 16px 0 2px; }
 h2 { font-size: 13pt; margin: 18px 0 8px; }
 .date { color: #6e727c; margin: 0 0 12px; font-size: 12pt; }
-.totals { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 14px; }
+.totals { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin-bottom: 14px; }
 .box { color: #fff; padding: 8px 10px; border-radius: 6px; text-align: center; }
 .box span { display: block; font-size: 8.5pt; text-transform: uppercase; letter-spacing: .12em; }
 .box b { font-size: 22pt; }
-.box.carne { background: #c0392b; } .box.peixe { background: #1f6fb2; } .box.vegan { background: #2e8b57; } .box.dieta { background: #8e44ad; } .box.total { background: #111318; color: #f5b700; }
+.box.carne { background: #c0392b; } .box.peixe { background: #1f6fb2; } .box.vegan { background: #2e8b57; } .box.dieta { background: #8e44ad; } .box.carne_branca { background: #d97706; } .box.total { background: #111318; color: #f5b700; }
 table { width: 100%; border-collapse: collapse; }
 thead { display: table-header-group; }
 th { background: #111318; color: #fff; text-align: left; padding: 6px 8px; font-size: 9.5pt; }
@@ -45,3 +45,5 @@ footer { margin-top: 18px; color: #6e727c; font-size: 8.5pt; border-top: 1px sol
   .sheet { width: auto; min-height: 0; margin: 10px; padding: 16px; }
   .totals, .dishes { grid-template-columns: repeat(2, 1fr); }
 }
+
+.box small { display: block; font-size: 8pt; font-weight: 600; opacity: .95; margin-top: 2px; }

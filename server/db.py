@@ -31,7 +31,7 @@ def dish_label(category: str, kind: str = "") -> str:
 # Ordem das categorias nas consultas SQL (ORDER BY ... )
 CATEGORY_ORDER_SQL = "CASE {col} WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 WHEN 'vegan' THEN 2 WHEN 'dieta' THEN 3 ELSE 9 END"
 # Versão do esquema da base de dados (PRAGMA user_version). Aumentar sempre que houver uma migração nova.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -115,6 +115,7 @@ MIGRATIONS = {
     "menus": [
         ("list_sent_at", "TEXT NOT NULL DEFAULT ''"),       # quando a lista de pedidos foi fechada/enviada
         ("list_status", "TEXT NOT NULL DEFAULT ''"),        # enviada / guardada / erro: ...
+        ("list_printed_at", "TEXT NOT NULL DEFAULT ''"),    # quando a lista saiu na impressora (às 15h30)
     ],
     "dishes": [
         ("kind", "TEXT NOT NULL DEFAULT ''"),               # carne: 'vermelha' ou 'branca'
@@ -284,12 +285,38 @@ def day_orders(conn: sqlite3.Connection, meal_date: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def meat_counts(orders) -> dict:
+    """Divisão da Carne: carne vermelha, carne branca e outros pratos de carne (ementas antigas, sem tipo)."""
+    result = {"carne_vermelha": 0, "carne_branca": 0, "carne_outros": 0}
+    for o in orders:
+        if o["category"] != "carne":
+            continue
+        kind = o["kind"] if "kind" in o.keys() else ""
+        result["carne_" + kind if kind in MEAT_KINDS else "carne_outros"] += 1
+    return result
+
+
+# Caixas coloridas dos totais: a Carne divide-se em duas caixas (vermelha e branca)
+BOXES = (("carne_vermelha", "Carne vermelha", "carne"), ("carne_branca", "Carne branca", "carne_branca"),
+         ("peixe", "Peixe", "peixe"), ("vegan", "Vegan", "vegan"), ("dieta", "Dieta", "dieta"))
+
+
+def box_note(t: dict, key: str) -> str:
+    """Nota pequena na caixa da carne vermelha quando há reservas de carne de ementas antigas (sem tipo)."""
+    if key == "carne_vermelha" and t.get("carne_outros"):
+        return f"+ {t['carne_outros']} de carne sem tipo (ementas antigas)"
+    return ""
+
+
 def totals(orders: list[dict], only_confirmed: bool) -> dict:
     result = {c: 0 for c in CATEGORIES}
+    counted = []
     for o in orders:
         if only_confirmed and not o["confirmed_at"]:
             continue
         if o["category"] in result:
             result[o["category"]] += 1
+            counted.append(o)
     result["total"] = sum(result[c] for c in CATEGORIES)
+    result.update(meat_counts(counted))
     return result

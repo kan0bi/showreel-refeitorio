@@ -7,7 +7,7 @@ from datetime import date
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
-from . import timeutil
+from . import db, timeutil
 from .db import CATEGORIES, CATEGORY_LABELS, dish_label
 
 DARK = (17, 19, 24)
@@ -15,14 +15,43 @@ ACCENT = (245, 183, 0)
 GREY = (110, 114, 124)
 LIGHT = (243, 244, 246)
 CAT_COLORS = {"carne": (192, 57, 43), "peixe": (31, 111, 178), "vegan": (46, 139, 87), "dieta": (142, 68, 173)}
-# largura das caixas de totais: as 4 categorias + Total ocupam a largura útil (180 mm)
-BOX_GAP = 3
-BOX_W = (180 - BOX_GAP * len(CATEGORIES)) / (len(CATEGORIES) + 1)
+# cores das caixas de totais (a carne branca tem cor própria)
+BOX_COLORS = {**CAT_COLORS, "carne_branca": (217, 119, 6)}
 
 _REPLACEMENTS = {
     "–": "-", "—": "-", "‘": "'", "’": "'", "“": '"',
     "”": '"', "…": "...", "€": "EUR", "•": "-", " ": " ",
 }
+
+
+def _total_boxes(pdf: FPDF, tot: dict, total: int, height: float = 20) -> None:
+    """Caixas coloridas: Carne vermelha, Carne branca, Peixe, Vegan, Dieta e Total (largura útil de 180 mm)."""
+    items = [(label, tot.get(key, 0), BOX_COLORS[css], db.box_note(tot, key)) for key, label, css in db.BOXES]
+    items.append(("Total", total, DARK, ""))
+    gap = 3
+    w = (180 - gap * (len(items) - 1)) / len(items)
+    y = pdf.get_y()
+    for i, (label, value, color, note) in enumerate(items):
+        x = 15 + i * (w + gap)
+        pdf.set_fill_color(*color)
+        pdf.rect(x, y, w, height, style="F")
+        pdf.set_text_color(255, 255, 255)
+        size = 8.5
+        pdf.set_font("Helvetica", "", size)
+        while pdf.get_string_width(t(label.upper())) > w - 2 and size > 6:
+            size -= 0.5
+            pdf.set_font("Helvetica", "", size)
+        pdf.set_xy(x, y + 2)
+        pdf.cell(w, 5, t(label.upper()), align="C")
+        pdf.set_xy(x, y + 7)
+        pdf.set_font("Helvetica", "B", 18)
+        pdf.cell(w, 10, str(value), align="C")
+        if note:
+            pdf.set_xy(x, y + height - 4.5)
+            pdf.set_font("Helvetica", "", 5.5)
+            pdf.cell(w, 3, t(f"+{tot.get('carne_outros', 0)} sem tipo"), align="C")
+    pdf.set_xy(15, y + height + 4)
+    pdf.set_text_color(*DARK)
 
 
 def t(text: object) -> str:
@@ -147,22 +176,7 @@ def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
     pdf.ln(4)
 
     # Caixas de totais
-    box_w, gap = BOX_W, BOX_GAP
-    y = pdf.get_y()
-    boxes = [(CATEGORY_LABELS[c], counts[c], CAT_COLORS.get(c, DARK)) for c in CATEGORIES]
-    boxes.append(("Total", len(confirmed), DARK))
-    for i, (label, value, color) in enumerate(boxes):
-        x = 15 + i * (box_w + gap)
-        pdf.set_fill_color(*color)
-        pdf.rect(x, y, box_w, 22, style="F")
-        pdf.set_text_color(255, 255, 255)
-        pdf.set_xy(x, y + 2)
-        pdf.set_font("Helvetica", "", 10)
-        pdf.cell(box_w, 6, t(label.upper()), align="C")
-        pdf.set_xy(x, y + 8)
-        pdf.set_font("Helvetica", "B", 20)
-        pdf.cell(box_w, 12, str(value), align="C")
-    pdf.set_xy(15, y + 28)
+    _total_boxes(pdf, {**counts, **db.meat_counts(confirmed)}, len(confirmed), height=22)
 
     # Tabela
     cols = [("N.º", 10), ("Nome", 48), ("Empresa", 26), ("Categoria", 22), ("Prato", 56), ("Confirmou", 18)]
@@ -245,20 +259,7 @@ def meals_list_pdf(data: dict) -> bytes:
     pdf.ln(3)
 
     tot = data["totals"]
-    box_w, gap, y = BOX_W, BOX_GAP, pdf.get_y()
-    for i, (label, value, color) in enumerate(
-            [(CATEGORY_LABELS[c], tot[c], CAT_COLORS.get(c, DARK)) for c in CATEGORIES] + [("Total", tot["total"], DARK)]):
-        x = 15 + i * (box_w + gap)
-        pdf.set_fill_color(*color)
-        pdf.rect(x, y, box_w, 20, style="F")
-        pdf.set_text_color(255, 255, 255)
-        pdf.set_xy(x, y + 2)
-        pdf.set_font("Helvetica", "", 9)
-        pdf.cell(box_w, 5, t(label.upper()), align="C")
-        pdf.set_xy(x, y + 7)
-        pdf.set_font("Helvetica", "B", 18)
-        pdf.cell(box_w, 11, str(value), align="C")
-    pdf.set_xy(15, y + 25)
+    _total_boxes(pdf, tot, tot["total"])
     pdf.set_text_color(*GREY)
     pdf.set_font("Helvetica", "", 9)
     pdf.cell(0, 5, t(f"Presenças confirmadas: {tot['confirmed']} de {tot['total']}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -363,20 +364,7 @@ def orders_list_pdf(data: dict) -> bytes:
     pdf.ln(3)
 
     tot = data["totals"]
-    box_w, gap, y = BOX_W, BOX_GAP, pdf.get_y()
-    for i, (label, value, color) in enumerate(
-            [(CATEGORY_LABELS[c], tot[c], CAT_COLORS.get(c, DARK)) for c in CATEGORIES] + [("Total", tot["total"], DARK)]):
-        x = 15 + i * (box_w + gap)
-        pdf.set_fill_color(*color)
-        pdf.rect(x, y, box_w, 20, style="F")
-        pdf.set_text_color(255, 255, 255)
-        pdf.set_xy(x, y + 2)
-        pdf.set_font("Helvetica", "", 9)
-        pdf.cell(box_w, 5, t(label.upper()), align="C")
-        pdf.set_xy(x, y + 7)
-        pdf.set_font("Helvetica", "B", 18)
-        pdf.cell(box_w, 11, str(value), align="C")
-    pdf.set_xy(15, y + 26)
+    _total_boxes(pdf, tot, tot["total"])
 
     def section(title):
         pdf.ln(2)
