@@ -80,11 +80,16 @@ _extra_cache: dict = {"at": 0.0, "items": [], "carnaval": False, "gen": 0}
 _extra_lock = threading.Lock()
 
 
-def invalidate_holidays() -> None:
-    # nova «geração»: uma leitura que já estava a decorrer não pode repor os valores antigos
+def invalidate_holidays(items: list[dict] | None = None, carnaval: bool | None = None) -> None:
+    """Chamado depois de a Administração gravar feriados. Com os valores novos, atualiza logo a memória
+    (não depende de voltar a ler a base de dados); sem eles, obriga a ler de novo.
+    Nova «geração»: uma leitura que já estava a decorrer nunca repõe os valores antigos."""
     with _extra_lock:
         _extra_cache["gen"] += 1
-        _extra_cache["at"] = 0.0
+        if items is not None and carnaval is not None:
+            _extra_cache.update(at=_time.monotonic(), items=list(items), carnaval=carnaval)
+        else:
+            _extra_cache["at"] = 0.0
 
 
 def _extras() -> tuple[list[dict], bool]:

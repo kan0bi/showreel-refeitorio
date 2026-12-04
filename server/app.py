@@ -433,9 +433,9 @@ def confirm_email(token: str = ""):
     href, label = (("/#/cozinha", "Ir para o painel da cozinha") if role == "kitchen"
                    else ("/#/admin", "Ir para a Administração"))
     page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} — SHOWREEL REFEITORIO</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} — Grupo Nova Imagem Refeitório</title>
 <link rel="stylesheet" href="/static/css/styles.css"></head><body>
-<header class="topbar"><div class="topbar-inner"><a class="brand" href="/" aria-label="SHOWREEL REFEITORIO — início"><img class="brand-logo" src="/static/img/logo-gni-claro.png" alt="Grupo Nova Imagem" width="113" height="38"></a></div>
+<header class="topbar"><div class="topbar-inner"><a class="brand" href="/" aria-label="Grupo Nova Imagem Refeitório — início"><img class="brand-logo" src="/static/img/logo-gni-claro.png" alt="Grupo Nova Imagem" width="113" height="38"></a></div>
 <div class="filmstrip"></div></header>
 <main class="container"><div class="auth-wrap"><div class="card center" style="margin-top:30px">
 <div style="font-size:3rem">{icon}</div><h1>{title}</h1><p>{html.escape(message)}</p>
@@ -622,7 +622,7 @@ def process_order_email(order_id: int, action: str) -> None:
                       f"Categoria: {dish_label(order['category'], order.get('kind', ''))}\n"
                       f"Prato: {order['dish_name']}\n"
                       f"Hora do registo: {timeutil.fmt_datetime(order['updated_at'])}\n\n"
-                      "Segue em anexo o comprovativo em PDF.\n— SHOWREEL REFEITORIO"),
+                      "Segue em anexo o comprovativo em PDF.\n— Grupo Nova Imagem Refeitório"),
                 attachments=[(filename, data)],
             )
         except mailer.MailError as exc:
@@ -642,7 +642,7 @@ def send_cancel_email(name: str, email: str, meal_date: str, category: str, dish
             body=(f"Pedido cancelado pelo colaborador.\n\nNome: {name} <{email}>\n"
                   f"Data da refeição: {timeutil.long_date(meal)}\n"
                   f"Prato anulado: {dish_label(category, kind)} — {dish}\n"
-                  f"Hora do cancelamento: {timeutil.now().strftime('%d/%m/%Y %H:%M:%S')}\n\n— SHOWREEL REFEITORIO"),
+                  f"Hora do cancelamento: {timeutil.now().strftime('%d/%m/%Y %H:%M:%S')}\n\n— Grupo Nova Imagem Refeitório"),
         )
     except mailer.MailError as exc:
         log.error("Cancelamento %s/%s: %s", email, meal_date, exc)
@@ -909,7 +909,7 @@ def report_email(meal_date: str, _: bool = Depends(require_admin)):
             subject=f"[Refeitório] Almoços confirmados — {timeutil.short_date(meal)} ({totals['total']})",
             body=(f"Relatório de almoços confirmados de {timeutil.long_date(meal)}.\n\n"
                   + "".join(f"{CATEGORY_LABELS[c]}: {totals[c]}\n" for c in CATEGORIES)
-                  + f"Total: {totals['total']}\n\nSegue o PDF em anexo.\n— SHOWREEL REFEITORIO"),
+                  + f"Total: {totals['total']}\n\nSegue o PDF em anexo.\n— Grupo Nova Imagem Refeitório"),
             attachments=[(filename, data)], kind="reports",
         )
     except mailer.MailError as exc:
@@ -934,7 +934,7 @@ def resend_order(order_id: int, _: bool = Depends(require_admin)):
 def test_email(_: bool = Depends(require_admin)):
     try:
         sent_to = mailer.send("[Refeitório] Teste de email",
-                              "Este é um email de teste da aplicação SHOWREEL REFEITORIO.\n"
+                              "Este é um email de teste da aplicação Grupo Nova Imagem Refeitório.\n"
                               "A configuração SMTP está a funcionar.")
     except mailer.MailError as exc:
         raise HTTPException(502, str(exc))
@@ -1049,7 +1049,7 @@ def orders_list_print(request: Request, data: str = ""):
 <div class="toolbar no-print"><button onclick="window.print()">🖨️ Imprimir</button>
 <a href="/api/admin/orders-list/{d['meal_date']}/pdf?download=1">⬇️ PDF</a><button onclick="window.close()">Fechar</button></div>
 <main class="sheet">
-<header class="brand"><div><strong>SHOWREEL</strong> <span>REFEITORIO</span></div><small>Lista de pedidos para a cozinha</small></header>
+<header class="brand"><div class="brand-id"><img src="/static/img/logo-gni-claro.png" alt="Grupo Nova Imagem"><span>REFEITÓRIO</span></div><small>Lista de pedidos para a cozinha</small></header>
 <h1>Lista de pedidos</h1><p class="date">{e(d['long_date'].capitalize())} · {estado} (prazo: {e(d['deadline_text'])})</p>
 <section class="totals">{_total_boxes(t)}</section>
 <h2>1. Quantidades por prato</h2>
@@ -1057,7 +1057,7 @@ def orders_list_print(request: Request, data: str = ""):
 <h2>2. Por empresa</h2>
 <table><thead><tr><th>Empresa</th>{_cat_headers()}<th>Total</th></tr></thead><tbody>{comp_rows}</tbody></table>
 <h2>3. Lista nominal por prato</h2>{groups or "<p class='pending'>Sem pedidos.</p>"}
-<footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · SHOWREEL REFEITORIO</footer></main>
+<footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · Grupo Nova Imagem · Refeitório</footer></main>
 <script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script></body></html>"""
     return HTMLResponse(page)
 
@@ -1142,7 +1142,7 @@ def print_view(request: Request, data: str = ""):
   <button onclick="window.close()">Fechar</button>
 </div>
 <main class="sheet">
-  <header class="brand"><div><strong>SHOWREEL</strong> <span>REFEITORIO</span></div>
+  <header class="brand"><div class="brand-id"><img src="/static/img/logo-gni-claro.png" alt="Grupo Nova Imagem"><span>REFEITÓRIO</span></div>
   <small>Relatório de almoços confirmados</small></header>
   <h1>Almoços confirmados</h1>
   <p class="date">{e(timeutil.long_date(meal).capitalize())}</p>
@@ -1152,7 +1152,7 @@ def print_view(request: Request, data: str = ""):
   <h2>Totais por categoria e prato</h2>
   <section class="dishes">{per_dish_html}</section>
   {pending_html}
-  <footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · SHOWREEL REFEITORIO</footer>
+  <footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · Grupo Nova Imagem · Refeitório</footer>
 </main>
 <script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script>
 </body></html>"""

@@ -350,5 +350,6 @@ cp .env.example .env
 python main.py                    # http://localhost:8000
 python tests/smoke_test.py        # teste completo do fluxo
 python tests/migration_test.py    # atualização de uma base de dados antiga sem perder dados
+python tests/holidays_test.py     # feriados acrescentados/removidos com várias consultas ao mesmo tempo
 python main.py --screenshot ecra.png [--perfil admin] [--size 520x900]
 ```

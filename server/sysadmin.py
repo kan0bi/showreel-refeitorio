@@ -267,7 +267,7 @@ def send_test(body: TestMailIn, _: bool = Depends(require_sysadmin)):
         raise HTTPException(400, "Indique um email válido.")
     try:
         sent = mailer.send("[Refeitório] Teste de email",
-                           "Este é um email de teste enviado pela Administração do SHOWREEL REFEITORIO.\n"
+                           "Este é um email de teste enviado pela Administração do Grupo Nova Imagem Refeitório.\n"
                            f"Enviado em {timeutil.now().strftime('%d/%m/%Y %H:%M')}.\n"
                            "Se o recebeu, a conta de envio está a funcionar.",
                            to=to or None, kind="orders")
@@ -416,7 +416,7 @@ def meals_email(request: Request, _: bool = Depends(require_sysadmin)):
             body=(f"Lista de refeições: {data['label']}\n\n"
                   + "".join(f"{CATEGORY_LABELS[c]}: {t[c]}\n" for c in CATEGORIES)
                   + f"Total: {t['total']} (confirmadas: {t['confirmed']})\n\n"
-                  "Seguem em anexo o PDF e a folha de cálculo (CSV).\n— SHOWREEL REFEITORIO"),
+                  "Seguem em anexo o PDF e a folha de cálculo (CSV).\n— Grupo Nova Imagem Refeitório"),
             attachments=[(name + ".pdf", pdf), (name + ".csv", _csv_bytes(data))], kind="reports")
     except mailer.MailError as exc:
         raise HTTPException(502, str(exc))
@@ -463,7 +463,7 @@ def print_list(request: Request):
 <a href="/api/sys/meals/pdf?{qs}&download=1">⬇️ PDF</a><a href="/api/sys/meals/csv?{qs}">⬇️ Excel (CSV)</a>
 <button onclick="window.close()">Fechar</button></div>
 <main class="sheet">
-<header class="brand"><div><strong>SHOWREEL</strong> <span>REFEITORIO</span></div><small>Lista de refeições</small></header>
+<header class="brand"><div class="brand-id"><img src="/static/img/logo-gni-claro.png" alt="Grupo Nova Imagem"><span>REFEITÓRIO</span></div><small>Lista de refeições</small></header>
 <h1>Lista de refeições</h1><p class="date">{e(data['label'])}</p>
 <section class="totals">{boxes}</section>
 <h2>Resumo por dia</h2>
@@ -475,7 +475,7 @@ def print_list(request: Request):
 <h2>Detalhe</h2>
 <table><thead><tr><th>Data</th><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
 <tbody>{detail}</tbody></table>
-<footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · SHOWREEL REFEITORIO</footer></main>
+<footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · Grupo Nova Imagem · Refeitório</footer></main>
 <script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script></body></html>"""
     return HTMLResponse(page)
 
@@ -497,7 +497,7 @@ def printer_test_page(request: Request, tipo: str = "a4"):
                "<button onclick='window.close()'>Fechar</button></div>")
     if tipo == "talao":
         body = f"""<main class="ticket">
-<div class="t-brand">SHOWREEL<br><small>REFEITORIO</small></div>
+<div class="t-brand"><img src="/static/img/logo-gni.png" alt="Grupo Nova Imagem"><small>REFEITÓRIO</small></div>
 <p class="t-center"><b>TESTE DE IMPRESSORA</b><br>Talão 80 mm</p><hr>
 <p>Data: {stamp}</p>
 <p class="t-big">Carne ........ 12<br>Peixe ........ 8<br>Vegan ........ 5</p><hr>
@@ -507,7 +507,7 @@ def printer_test_page(request: Request, tipo: str = "a4"):
 <p class="t-center">— fim do teste —</p></main>"""
         css = """@page { size: 80mm auto; margin: 3mm; }
 .ticket { width: 72mm; margin: 16px auto; background: #fff; padding: 4mm; font-family: 'Courier New', monospace; font-size: 11pt; color: #000; box-shadow: 0 6px 24px rgba(0,0,0,.15); }
-.t-brand { text-align: center; font-weight: 900; font-size: 16pt; letter-spacing: .12em; } .t-brand small { font-size: 9pt; letter-spacing: .4em; }
+.t-brand { text-align: center; font-weight: 900; } .t-brand img { display: block; width: 46mm; margin: 0 auto 2mm; filter: grayscale(1) contrast(1.4); } .t-brand small { font-size: 11pt; letter-spacing: .35em; }
 .t-center { text-align: center; } .t-big { font-size: 12pt; } .t-xl { font-size: 18pt; font-weight: 900; }
 hr { border: 0; border-top: 1px dashed #000; }
 @media print { .ticket { margin: 0; box-shadow: none; width: auto; } }"""
@@ -519,7 +519,7 @@ hr { border: 0; border-top: 1px dashed #000; }
         sizes = "".join(f"<p style='font-size:{s}pt;margin:2px 0'>{s} pt — Almoço de bacalhau à Brás</p>" for s in (8, 10, 12, 16, 24))
         body = f"""<main class="sheet test">
 <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
-<header class="brand"><div><strong>SHOWREEL</strong> <span>REFEITORIO</span></div><small>Teste de impressora A4</small></header>
+<header class="brand"><div class="brand-id"><img src="/static/img/logo-gni-claro.png" alt="Grupo Nova Imagem"><span>REFEITÓRIO</span></div><small>Teste de impressora A4</small></header>
 <h1>Página de teste A4</h1><p class="date">Impresso em {stamp}</p>
 <h2>1. Margens</h2><p>Os quatro cantos em L devem aparecer completos. A régua abaixo deve medir exatamente 10 cm.</p>
 <div class="ruler">{''.join(f'<span>{i}</span>' for i in range(11))}</div>
@@ -657,7 +657,7 @@ def _extra_holidays() -> list[dict]:
 def _save_extra_holidays(items: list[dict]) -> None:
     import json
     settings.save({"extra_holidays": json.dumps(items, ensure_ascii=False)})
-    timeutil.invalidate_holidays()
+    timeutil.invalidate_holidays(items, settings.get_raw().get("holiday_carnaval") == "1")
 
 
 @router.get("/api/sys/holidays")
@@ -698,5 +698,5 @@ def delete_holiday(key: str, _: bool = Depends(require_sysadmin)):
 @router.put("/api/sys/holidays/settings")
 def holiday_settings(body: HolidaySettingsIn, _: bool = Depends(require_sysadmin)):
     settings.save({"holiday_carnaval": "1" if body.carnaval else "0"})
-    timeutil.invalidate_holidays()
+    timeutil.invalidate_holidays(_extra_holidays(), body.carnaval)
     return {"ok": True, "message": "Terça-feira de Carnaval: " + ("sem almoços." if body.carnaval else "com almoços.")}

@@ -471,6 +471,8 @@ def main():
     check(k.call("PUT", f"/api/admin/menus/{extra.isoformat()}", menu)[0] == 200, "dia útil normal aceita ementa")
     check(a.call("POST", "/api/sys/holidays", {"date": extra.isoformat(), "name": "Feriado municipal"})[0] == 200, "acrescenta feriado municipal")
     s, r = k.call("PUT", f"/api/admin/menus/{extra.isoformat()}", menu)
+    if not (s == 400 and "Feriado municipal" in r.get("detail", "")):
+        print("     resposta inesperada:", s, r)
     check(s == 400 and "Feriado municipal" in r["detail"], "no feriado acrescentado já não há ementas")
     hol = a.call("GET", f"/api/sys/holidays?ano={extra.year}")[1]
     check(any(x["date"] == extra.isoformat() and not x["national"] for x in hol["days"]), "lista de feriados mostra o acrescentado")

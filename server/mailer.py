@@ -31,7 +31,7 @@ def send(subject: str, body: str, attachments: list[tuple[str, bytes]] | None = 
 
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"] = formataddr(("SHOWREEL REFEITORIO", s.sender or recipients[0]))
+    msg["From"] = formataddr(("Grupo Nova Imagem Refeitório", s.sender or recipients[0]))
     msg["To"] = ", ".join(recipients)
     msg["Message-ID"] = make_msgid(domain="refeitorio.local")
     msg.set_content(body)

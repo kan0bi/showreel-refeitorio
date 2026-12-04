@@ -28,7 +28,7 @@ def _int(name: str, default: int) -> int:
         return default
 
 
-APP_NAME = "SHOWREEL REFEITORIO"
+APP_NAME = "Grupo Nova Imagem Refeitório"
 
 # Pastas de dados (montadas como volume no Docker)
 DATA_DIR = Path(_env("DATA_DIR", str(BASE_DIR / "data"))).resolve()

@@ -42,11 +42,11 @@ def send(request: Request, user_id: int) -> dict:
     mailer.send(
         subject=f"[Refeitório] Confirme a sua conta {kind}",
         body=(f"Olá {user['name']},\n\n"
-              f"Foi criada uma conta {kind} do SHOWREEL REFEITORIO para este email.\n"
+              f"Foi criada uma conta {kind} do Grupo Nova Imagem Refeitório para este email.\n"
               "Para a ativar, abra o link abaixo:\n\n"
               f"{link}\n\n"
               f"O link é válido durante {config.VERIFY_HOURS} horas. "
-              "Se não pediu esta conta, ignore este email — a conta não fica ativa.\n\n— SHOWREEL REFEITORIO"),
+              "Se não pediu esta conta, ignore este email — a conta não fica ativa.\n\n— Grupo Nova Imagem Refeitório"),
         to=user["email"],
     )
     return {"sent": True, "link": None,
@@ -124,7 +124,7 @@ def initial_active() -> bool:
 def _write_initial_file(user: str, password: str) -> None:
     path = _initial_file()
     path.write_text(
-        "SHOWREEL REFEITORIO — credenciais iniciais de Administração\n"
+        "Grupo Nova Imagem Refeitório — credenciais iniciais de Administração\n"
         "=============================================================\n"
         f"Utilizador:    {user}\n"
         f"Palavra-passe: {password}\n\n"

@@ -82,7 +82,7 @@ def send(meal_date: str, automatic: bool = False) -> tuple[str, list[str]]:
               f"{' — fechada automaticamente às ' + config.ORDER_DEADLINE_LABEL if automatic else ''}.\n\n"
               f"{counts}   Total: {t['total']}\n\n"
               f"Por prato:\n{lines or '  (sem pedidos)'}\n\nPor empresa:\n{comps or '  —'}\n\n"
-              "Segue em anexo a lista completa em PDF.\n— SHOWREEL REFEITORIO"),
+              "Segue em anexo a lista completa em PDF.\n— Grupo Nova Imagem Refeitório"),
         attachments=[(filename, data_pdf)], kind="reports")
     return "enviada", sent
 

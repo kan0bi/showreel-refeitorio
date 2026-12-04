@@ -7,7 +7,7 @@ from datetime import date
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
-from . import db, timeutil
+from . import config, db, timeutil
 from .db import CATEGORIES, CATEGORY_LABELS, dish_label
 
 DARK = (17, 19, 24)
@@ -68,27 +68,40 @@ def t(text: object) -> str:
     return kept
 
 
+LOGO_FILE = config.STATIC_DIR / "img" / "logo-gni-claro.png"
+LOGO_RATIO = 596 / 200  # largura / altura do logótipo
+
+
 class BrandedPDF(FPDF):
     def __init__(self, title: str):
         super().__init__(orientation="P", unit="mm", format="A4")
         self.doc_title = title
         self.set_auto_page_break(auto=True, margin=18)
         self.set_margins(15, 15, 15)
-        self.set_title(t(f"SHOWREEL REFEITORIO - {title}"))
-        self.set_author("SHOWREEL REFEITORIO")
+        self.set_title(t(f"Grupo Nova Imagem Refeitório - {title}"))
+        self.set_author(t("Grupo Nova Imagem Refeitório"))
 
     def header(self):
         self.set_fill_color(*DARK)
         self.rect(0, 0, 210, 26, style="F")
         self.set_fill_color(*ACCENT)
         self.rect(0, 26, 210, 1.6, style="F")
-        self.set_xy(15, 8)
-        self.set_text_color(255, 255, 255)
-        self.set_font("Helvetica", "B", 17)
-        self.cell(0, 8, "SHOWREEL", new_x=XPos.END)
+        # logótipo do Grupo Nova Imagem + «REFEITÓRIO» à frente
+        logo_h = 15
+        logo_w = logo_h * LOGO_RATIO
+        if LOGO_FILE.exists():
+            self.image(str(LOGO_FILE), x=15, y=5.5, h=logo_h)
+        x = 15 + logo_w + 5
+        self.set_draw_color(*ACCENT)
+        self.set_line_width(0.6)
+        self.line(x, 7, x, 19)
+        self.set_xy(x + 4, 7)
         self.set_text_color(*ACCENT)
-        self.cell(0, 8, " REFEITORIO", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        self.set_xy(15, 16)
+        self.set_font("Helvetica", "B", 16)
+        self.set_char_spacing(2)
+        self.cell(0, 7, t("REFEITÓRIO"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        self.set_char_spacing(0)
+        self.set_xy(x + 4, 14.5)
         self.set_text_color(200, 203, 210)
         self.set_font("Helvetica", "", 9)
         self.cell(0, 5, t(self.doc_title))
@@ -151,7 +164,7 @@ def order_pdf(order: dict, action: str = "Novo pedido") -> bytes:
     pdf.set_text_color(*GREY)
     deadline = timeutil.deadline_for(meal)
     pdf.multi_cell(0, 5, t(
-        "Documento gerado automaticamente pela aplicação SHOWREEL REFEITORIO. "
+        "Documento gerado automaticamente pela aplicação Grupo Nova Imagem Refeitório. "
         f"Pedidos e alterações aceites até {deadline.strftime('%d/%m/%Y às %Hh%M')}."
     ))
     return bytes(pdf.output())
