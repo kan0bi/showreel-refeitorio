@@ -1,7 +1,7 @@
 """Teste de ponta a ponta (sem internet): python tests/smoke_test.py
 
 Arranca a app com uma base de dados temporária e um servidor SMTP falso, e percorre o fluxo completo:
-registo -> ementa -> pedido (PDF por email) -> prazo das 15h00 -> check-in -> relatório final,
+registo -> ementa -> pedido (PDF por email) -> prazo das 15h30 -> check-in -> relatório final,
 dias sem almoços (fins de semana e feriados), contas da cozinha confirmadas por email, administradores a pedir
 refeições, fotografia/emoji de perfil e impressão automática da lista quando os pedidos fecham.
 """
@@ -169,7 +169,8 @@ def main():
     tomorrow = timeutil.next_meal_day(today).isoformat()          # próximo dia com almoço
     later = timeutil.next_meal_day(today + timedelta(days=6)).isoformat()  # sempre com pedidos abertos
     menu = {"notes": "Sopa incluída 🍲", "dishes": {
-        "carne": [{"name": "Bife grelhado"}, {"name": "Frango assado"}], "peixe": [{"name": "Bacalhau à Brás"}],
+        "carne": [{"name": "Bife grelhado", "kind": "vermelha"}, {"name": "Frango assado", "kind": "branca"}],
+        "peixe": [{"name": "Bacalhau à Brás"}],
         "vegan": [{"name": "Caril de grão"}], "dieta": [{"name": "Pescada cozida 🥦"}]}}
 
     print("Cozinha")
@@ -183,6 +184,9 @@ def main():
     three_meat = {"notes": "", "dishes": {**menu["dishes"], "carne": [{"name": "A"}, {"name": "B"}, {"name": "C"}]}}
     s, r = k.call("PUT", f"/api/admin/menus/{later}", three_meat)
     check(s == 400 and "no máximo 2" in r["detail"], "no máximo 2 pratos de carne")
+    two_red = {"notes": "", "dishes": {**menu["dishes"], "carne": [{"name": "A", "kind": "vermelha"}, {"name": "B", "kind": "vermelha"}]}}
+    s, r = k.call("PUT", f"/api/admin/menus/{later}", two_red)
+    check(s == 400 and "carne vermelha" in r["detail"], "só 1 prato de carne vermelha (e 1 de carne branca)")
     two_fish = {"notes": "", "dishes": {**menu["dishes"], "peixe": [{"name": "A"}, {"name": "B"}]}}
     check(k.call("PUT", f"/api/admin/menus/{later}", two_fish)[0] == 400, "no máximo 1 prato de peixe")
     from datetime import date as _date
@@ -218,8 +222,10 @@ def main():
     check(u.call("POST", "/api/auth/register", {"name": "Ana", "email": "ANA@exemplo.pt", "password": "123456", "company": "Showreel"})[0] == 409, "email duplicado é recusado")
     s, ov = u.call("GET", "/api/me/overview")
     check(s == 200 and len(ov["upcoming"]) == 2, "vê as ementas dos próximos dias")
-    check(len(ov["upcoming"][0]["menu"]["dishes"]["carne"]) == 2 and len(ov["upcoming"][0]["menu"]["dishes"]["dieta"]) == 1,
-          "a ementa tem 2 pratos de carne e 1 de dieta")
+    meat = ov["upcoming"][0]["menu"]["dishes"]["carne"]
+    check([(m["kind"], m["label"]) for m in meat] == [("vermelha", "Carne vermelha"), ("branca", "Carne branca")]
+          and len(ov["upcoming"][0]["menu"]["dishes"]["dieta"]) == 1,
+          "a ementa tem separadores de carne vermelha e carne branca, e 1 prato de dieta")
     later_menu = next(x for x in ov["upcoming"] if x["meal_date"] == later)
     check(later_menu["open"], "ementa de depois de amanhã está aberta")
     dish = later_menu["menu"]["dishes"]["peixe"][0]["id"]
@@ -238,9 +244,9 @@ def main():
     s, r = u.call("PUT", f"/api/orders/{tomorrow}", {"dish_id": tomorrow_menu["menu"]["dishes"]["carne"][0]["id"]})
     tomorrow_accepted = timeutil.orders_open(timeutil.parse_date(tomorrow))
     if tomorrow_accepted:
-        check(s == 200, "antes das 15h00 o pedido para o próximo dia é aceite")
+        check(s == 200, "antes das 15h30 o pedido para o próximo dia é aceite")
     else:
-        check(s == 403 and "15h00" in r["detail"], "depois das 15h00 o pedido para o próximo dia é bloqueado com mensagem")
+        check(s == 403 and "15h30" in r["detail"], "depois das 15h30 o pedido para o próximo dia é bloqueado com mensagem")
     s, r = u.call("PUT", f"/api/orders/{later}", {"dish_id": later_menu["menu"]["dishes"]["dieta"][0]["id"]})
     check(s == 200 and r["order"]["category"] == "dieta", "pedido de prato de dieta")
     u.call("PUT", f"/api/orders/{later}", {"dish_id": dish})  # volta ao peixe
@@ -358,19 +364,19 @@ def main():
     check(s == 200 and b"80mm" in page, "teste de talão 80 mm")
     s, tp = a.call("GET", "/api/sys/printer-test.pdf")
     check(s == 200 and tp.startswith(b"%PDF"), "PDF de teste de impressora")
-    print("Prazo 15h00 em dias úteis (sem feriados), empresa e lista de pedidos da cozinha")
+    print("Prazo 15h30 em dias úteis (sem feriados), empresa e lista de pedidos da cozinha")
     from datetime import date as _d
     from server import config as _cfg, orderlist
     dl = timeutil.deadline_for(_d(2026, 12, 7))  # segunda-feira
-    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-04 15:00", "almoço de segunda fecha na sexta às 15h00")
+    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-04 15:30", "almoço de segunda fecha na sexta às 15h30")
     dl = timeutil.deadline_for(_d(2026, 12, 10))  # quinta-feira
-    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-09 15:00", "almoço de quinta fecha na quarta às 15h00")
+    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-09 15:30", "almoço de quinta fecha na quarta às 15h30")
     dl = timeutil.deadline_for(_d(2026, 12, 9))  # quarta-feira; terça 8/12 é feriado
-    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-07 15:00", "almoço depois de feriado fecha no dia útil antes do feriado")
+    check(dl.strftime("%Y-%m-%d %H:%M") == "2026-12-07 15:30", "almoço depois de feriado fecha no dia útil antes do feriado")
     check(timeutil.holiday_name(_d(2026, 4, 3)) == "Sexta-feira Santa" and timeutil.holiday_name(_d(2026, 6, 4)) == "Corpo de Deus",
           "feriados móveis calculados (Sexta-feira Santa, Corpo de Deus)")
     check(not timeutil.orders_open(_d(2030, 12, 25)), "nunca se pode pedir para um feriado")
-    check(Client(base).call("GET", "/api/session")[1]["deadline_label"] == "15h00", "a app mostra o prazo das 15h00")
+    check(Client(base).call("GET", "/api/session")[1]["deadline_label"] == "15h30", "a app mostra o prazo das 15h30")
     first_order_mail = next(m for m in RECEIVED if any((p.get_filename() or "").startswith("pedido-") for p in m.walk()))
     check("Empresa: Light Film" in first_order_mail.get_payload()[0].get_payload(decode=True).decode("utf-8"), "email do pedido indica a empresa")
     s, ol = k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")
@@ -387,8 +393,8 @@ def main():
     check(today.isoformat() in done and later not in done, "no fim do prazo a lista fecha sozinha (só dias já fechados)")
     sent_lists = [m for m in RECEIVED[before:] if any((p.get_filename() or "").startswith("lista-pedidos-") for p in m.walk())]
     check(len(sent_lists) == 1 and "gestao@exemplo.pt" in sent_lists[0]["To"], "lista enviada automaticamente por email à cozinha")
-    check("sem impressora configurada" in k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")[1]["list_status"],
-          "sem impressora configurada, o estado da lista avisa")
+    check(orderlist.auto_print(today.isoformat()) == " · sem impressora configurada",
+          "sem impressora configurada, a impressão automática avisa")
     check(orderlist.close_due_lists() == [], "a lista automática é enviada uma só vez")
     check(k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")[1]["list_sent_at"] != "", "painel mostra quando a lista foi enviada")
     with open(Path(work) / "lista-pedidos.pdf", "wb") as f:
@@ -418,19 +424,32 @@ def main():
     time.sleep(0.3)
     check(s == 200 and PRINTED[-1][0] == "raw", "cozinha escolhe outra impressora")
     check(a.call("GET", "/api/sys/printers")[1]["auto_print_list"] is True, "impressão automática da lista ligada por omissão")
-    # simula o fecho dos pedidos às 15h00: a lista sai logo na impressora predefinida (e segue por email)
+    # simula o relógio às 15h30 do dia útil antes de «later»: a lista desse dia fecha e sai logo na impressora.
+    # A lista de «tomorrow» (cujo prazo já tinha passado noutro dia) é enviada por email, mas NÃO é impressa.
     with db.session() as conn:
-        conn.execute("UPDATE menus SET list_sent_at = '', list_status = '' WHERE meal_date = ?", (today.isoformat(),))
-    n_before, mails_before = len(PRINTED), len(RECEIVED)
-    done = orderlist.close_due_lists() if timeutil.is_meal_day(today) else [today.isoformat()]
-    if not timeutil.is_meal_day(today):
-        orderlist.auto_print(today.isoformat())
-    time.sleep(0.3)
-    check(today.isoformat() in done and len(PRINTED) == n_before + 1 and PRINTED[-1][0] == "ipp",
-          "quando os pedidos fecham, a lista é impressa de imediato na impressora predefinida")
-    if timeutil.is_meal_day(today):
-        check("impressa" in k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")[1]["list_status"]
-              and len(RECEIVED) > mails_before, "e também é enviada por email; o estado indica a impressão")
+        conn.execute("UPDATE menus SET list_sent_at = '', list_status = '' WHERE meal_date IN (?, ?)", (tomorrow, later))
+    # dia em que os pedidos de «later» fecham; a ementa desse dia tem a lista por tratar (prazo foi no dia anterior)
+    close_day = timeutil.deadline_for(_d.fromisoformat(later)).date()
+    if close_day > today:
+        k.call("PUT", f"/api/admin/menus/{close_day.isoformat()}", menu)
+    real_now = timeutil.now
+    fake = timeutil.deadline_for(_d.fromisoformat(later)) + timedelta(seconds=30)
+    timeutil.now = lambda: fake
+    try:
+        n_before, mails_before = len(PRINTED), len(RECEIVED)
+        check(orderlist.print_due(_d.fromisoformat(later)) and not orderlist.print_due(close_day),
+              "às 15h30 só o dia cujos pedidos acabaram de fechar é para imprimir")
+        done = orderlist.close_due_lists()
+        time.sleep(0.3)
+        check(later in done and len(PRINTED) == n_before + 1 and PRINTED[-1][0] == "ipp",
+              "quando os pedidos fecham às 15h30, a lista do dia é impressa de imediato (e só essa)")
+        st_later = k.call("GET", f"/api/admin/orders-list/{later}")[1]["list_status"]
+        check("impressa" in st_later and len(RECEIVED) > mails_before, "e também é enviada por email; o estado indica a impressão")
+        st_late = k.call("GET", f"/api/admin/orders-list/{close_day.isoformat()}")[1]["list_status"]
+        check(close_day.isoformat() in done and "não impressa" in st_late,
+              "listas atrasadas de outros dias (ex.: servidor desligado) seguem por email mas não saem na impressora")
+    finally:
+        timeutil.now = real_now
     check(a.call("PUT", "/api/sys/printers/settings", {"auto_print_list": False})[0] == 200
           and orderlist.auto_print(today.isoformat()) == "", "a Administração pode desligar a impressão automática")
     a.call("PUT", "/api/sys/printers/settings", {"auto_print_list": True})
@@ -497,7 +516,10 @@ def main():
     check(s == 200, "administrador vê as ementas")
     lm = next(x for x in ov["upcoming"] if x["meal_date"] == later)
     s, r = p.call("PUT", f"/api/orders/{later}", {"dish_id": lm["menu"]["dishes"]["carne"][1]["id"]})
-    check(s == 200 and r["order"]["dish_name"] == "Frango assado", "administrador faz um pedido")
+    check(s == 200 and r["order"]["dish_name"] == "Frango assado" and r["order"]["kind"] == "branca",
+          "administrador faz um pedido (carne branca)")
+    s, html = k.call("GET", f"/cozinha/lista-pedidos?data={later}")
+    check(b"Carne branca" in html, "a lista de pedidos mostra «Carne branca»")
     with db.session() as conn:
         pid = conn.execute("SELECT id FROM users WHERE email='paulo@exemplo.pt'").fetchone()[0]
         dtoday = db.menu_with_dishes(conn, today.isoformat())["dishes"]["dieta"][0]

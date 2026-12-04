@@ -1,6 +1,6 @@
 """Lista de pedidos para a cozinha: organizada por prato e por empresa.
 
-Quando o prazo de um dia fecha (15h00 do dia útil anterior), a lista é gerada automaticamente,
+Quando o prazo de um dia fecha (15h30 do dia útil anterior), a lista é gerada automaticamente,
 impressa de imediato na impressora de rede predefinida, guardada em data/pdfs/listas/
 e enviada por email às contas que recebem relatórios.
 """
@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date
+from datetime import date, timedelta
 
 from . import config, db, mailer, pdfs, settings, timeutil
-from .db import CATEGORIES, CATEGORY_LABELS
+from .db import CATEGORIES, CATEGORY_LABELS, dish_label
 
 log = logging.getLogger("refeitorio.lista")
 
@@ -22,11 +22,12 @@ def build(meal_date: str) -> dict:
     with db.session() as conn:
         orders = db.day_orders(conn, meal_date)
         menu = db.menu_with_dishes(conn, meal_date)
-    dishes: dict[tuple[str, str], dict] = {}
+    dishes: dict[tuple[str, str, str], dict] = {}
     companies: dict[str, dict] = {}
     for o in orders:
-        key = (o["category"], o["dish_name"])
-        d = dishes.setdefault(key, {"category": o["category"], "dish_name": o["dish_name"], "count": 0, "people": []})
+        key = (o["category"], o["kind"], o["dish_name"])
+        d = dishes.setdefault(key, {"category": o["category"], "kind": o["kind"], "label": dish_label(o["category"], o["kind"]),
+                                    "dish_name": o["dish_name"], "count": 0, "people": []})
         d["count"] += 1
         d["people"].append({"name": o["user_name"], "company": o["company"] or "—"})
         comp = o["company"] or "Sem empresa"
@@ -47,7 +48,8 @@ def build(meal_date: str) -> dict:
         "list_status": menu["list_status"] if menu else "",
         "orders": orders,
         "totals": db.totals(orders, only_confirmed=False),
-        "dishes": sorted(dishes.values(), key=lambda d: (order_cat.get(d["category"], 9), -d["count"], d["dish_name"])),
+        "dishes": sorted(dishes.values(), key=lambda d: (order_cat.get(d["category"], 9), d["kind"] != "vermelha",
+                                                         -d["count"], d["dish_name"])),
         "companies": sorted(companies.values(), key=lambda c: (company_order.get(c["company"], 99), c["company"])),
     }
 
@@ -68,7 +70,7 @@ def send(meal_date: str, automatic: bool = False) -> tuple[str, list[str]]:
     if not settings.configured("reports"):
         return "guardada (email não configurado)", []
     t = data["totals"]
-    lines = "\n".join(f"  {d['count']:>3} x {CATEGORY_LABELS.get(d['category'], d['category']):<6} {d['dish_name']}"
+    lines = "\n".join(f"  {d['count']:>3} x {dish_label(d['category'], d.get('kind', '')):<6} {d['dish_name']}"
                       for d in data["dishes"])
     counts = "   ".join(f"{CATEGORY_LABELS[c]}: {t[c]}" for c in CATEGORIES)
     comps = "\n".join(f"  {c['company']}: {c['total']}" for c in data["companies"])
@@ -109,6 +111,16 @@ def auto_print(meal_date: str) -> str:
         return f" · impressão falhou: {exc}"
 
 
+PRINT_WINDOW = timedelta(hours=3)
+
+
+def print_due(meal: date) -> bool:
+    """A impressão automática é só para o dia cujo prazo fechou HOJE, nas horas a seguir ao fecho."""
+    deadline = timeutil.deadline_for(meal)
+    now = timeutil.now()
+    return deadline.date() == now.date() and deadline <= now < deadline + PRINT_WINDOW
+
+
 def close_due_lists() -> list[str]:
     """Para cada dia cujo prazo já fechou e cuja lista ainda não foi tratada: gera e envia (uma só vez)."""
     if not config.AUTO_ORDERS_LIST:
@@ -130,12 +142,18 @@ def close_due_lists() -> list[str]:
                                    (timeutil.iso_now(), meal_date)).rowcount
         if not claimed:
             continue
-        # 1) imprimir logo — não depende do email
-        try:
-            printed = auto_print(meal_date)
-        except Exception as exc:  # nunca deixar o agendador parar
-            printed = f" · impressão falhou: {exc}"
-            log.exception("Impressão da lista de %s", meal_date)
+        # 1) imprimir logo — não depende do email. Só se imprime o dia cujos pedidos acabaram de fechar
+        #    (hoje às 15h30); listas atrasadas (ex.: servidor desligado à hora do fecho, ementa publicada
+        #    depois do prazo) são enviadas por email mas não saem na impressora.
+        printed = ""
+        if print_due(meal):
+            try:
+                printed = auto_print(meal_date)
+            except Exception as exc:  # nunca deixar o agendador parar
+                printed = f" · impressão falhou: {exc}"
+                log.exception("Impressão da lista de %s", meal_date)
+        elif auto_print_enabled():
+            printed = " · não impressa automaticamente (o prazo não fechou hoje)"
         # 2) guardar e enviar por email
         try:
             status, sent = send(meal_date, automatic=True)
@@ -155,7 +173,7 @@ def close_due_lists() -> list[str]:
 
 
 async def scheduler() -> None:
-    """Verifica no início de cada minuto se algum prazo fechou (ex.: às 15:00:01 a lista já sai na impressora)."""
+    """Verifica no início de cada minuto se algum prazo fechou (ex.: às 15:30:01 a lista já sai na impressora)."""
     while True:
         try:
             await asyncio.to_thread(close_due_lists)

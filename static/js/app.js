@@ -7,7 +7,10 @@
   const CAT_ICON = { carne: "🥩", peixe: "🐟", vegan: "🥦", dieta: "🥗" };
   // Estrutura da ementa de cada dia: 2 pratos de carne, 1 de peixe, 1 vegan e 1 de dieta
   const CAT_MAX = { carne: 2, peixe: 1, vegan: 1, dieta: 1 };
-  const catLabel = (c) => CAT_LABEL[c] || c;
+  // Separadores da carne: 1 prato de carne vermelha + 1 de carne branca
+  const MEAT_KINDS = ["vermelha", "branca"];
+  const KIND_LABEL = { vermelha: "Carne vermelha", branca: "Carne branca" };
+  const catLabel = (c, kind) => (c === "carne" && KIND_LABEL[kind]) || CAT_LABEL[c] || c;
   const PROFILE_EMOJIS = ["😀", "😎", "🤓", "🥳", "😇", "🤠", "👩‍🍳", "👨‍🍳", "🧑‍💻", "👩‍💼", "👨‍💼", "🎬", "🎥", "📸", "🎞️", "🎧",
     "⚽", "🚴", "🏃", "🌻", "🌈", "⭐", "🔥", "🍀", "🐱", "🐶", "🦊", "🐼", "🦁", "🐧", "🍕", "🍔", "🥗", "🍣", "🍰", "☕"];
   const WEEKDAYS = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"];
@@ -41,7 +44,7 @@
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
   const deadlineText = () => {
     const s = state.session || {};
-    return `${s.deadline_label || "15h00"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
+    return `${s.deadline_label || "15h30"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
   };
   const companyOptions = (selected, name = "company") => ((state.session && state.session.companies) || ["Nova Imagem", "Showreel", "Light Film"])
     .map((c) => `<label class="company-opt"><input type="radio" name="${name}" value="${h(c)}" ${selected === c ? "checked" : ""} required><span>${h(c)}</span></label>`).join("");
@@ -352,7 +355,7 @@
     });
     drawUserHome();
 
-    // Atualiza automaticamente quando chega a hora limite (15h00) de alguma ementa aberta.
+    // Atualiza automaticamente quando chega a hora limite (15h30) de alguma ementa aberta.
     const offset = Date.parse(ov.server_time) - Date.now();
     ov.upcoming.filter((u) => u.open).forEach((u) => {
       const ms = Date.parse(u.deadline) - (Date.now() + offset) + 1000;
@@ -370,11 +373,11 @@
     let todayInner;
     if (t && t.confirmed_at) {
       todayInner = `
-        <div class="my-dish"><span class="cat-label c-${t.category}">${catLabel(t.category)}</span><div class="name">${h(t.dish_name)}</div></div>
+        <div class="my-dish"><span class="cat-label c-${t.category}">${catLabel(t.category, t.kind)}</span><div class="name">${h(t.dish_name)}</div></div>
         <div class="confirmed-big">✅ Almoço confirmado<small>Presença registada às ${timeOf(t.confirmed_at)}. Bom apetite!</small></div>`;
     } else if (t) {
       todayInner = `
-        <div class="my-dish"><span class="cat-label c-${t.category}">${catLabel(t.category)}</span><div class="name">${h(t.dish_name)}</div></div>
+        <div class="my-dish"><span class="cat-label c-${t.category}">${catLabel(t.category, t.kind)}</span><div class="name">${h(t.dish_name)}</div></div>
         <button class="btn btn-hero btn-block" id="checkin"><span class="ico">🍽️</span> CONFIRMAR O MEU ALMOÇO</button>
         <p class="small muted center" style="margin:10px 0 0">Carregue quando estiver no refeitório para confirmar a sua presença.</p>`;
     } else if (ov.today_meal_day === false) {
@@ -390,6 +393,7 @@
       <div class="card"><div class="notice notice-info"><span class="ico">🕒</span>
         <div>A ementa do próximo dia com almoço (${h(ov.tomorrow_long)}) ainda não foi publicada pela cozinha. Volte mais tarde.</div></div></div>`;
 
+    setTimeout(refreshInstallUI, 0);
     const adminNav = state.session.role === "sysadmin"
       ? `<nav class="nav-tabs"><a href="#/admin/listas">🛡️ Voltar à Administração</a><a href="#/almoco" class="active">🍽️ O meu almoço</a><a href="#/perfil">🙂 O meu perfil</a></nav>` : "";
     $app.innerHTML = `${adminNav}
@@ -403,6 +407,7 @@
           <a class="kitchen-link" href="#/perfil" style="margin-top:12px">🙂 O meu perfil · fotografia e emoji</a>
         </aside>
         <section>
+          <div id="install-card"></div>
           <h1 style="margin:6px 2px 14px">Ementas e reservas</h1>
           ${ov.user.company ? "" : `
           <div class="card" style="border:2px solid var(--accent)">
@@ -464,6 +469,7 @@
         <span class="cat-label c-${c}">${CAT_ICON[c] || "🍽️"} ${catLabel(c)}</span>
         <div class="dish-list">
           ${menu.dishes[c].map((d) => `
+            ${c === "carne" && KIND_LABEL[d.kind] ? `<span class="kind-label kind-${d.kind}">${KIND_LABEL[d.kind]}</span>` : ""}
             <button type="button" class="dish ${c} ${sel === d.id ? "selected" : ""}" data-date="${u.meal_date}" data-id="${d.id}"
               ${u.open ? "" : "disabled"} aria-pressed="${sel === d.id}">
               <span class="radio" aria-hidden="true"></span><span class="name">${h(d.name)}</span>
@@ -474,7 +480,7 @@
     let status = "";
     if (mine) {
       status = `<div class="notice notice-ok" style="margin-top:14px"><span class="ico">✅</span><div>
-        A sua reserva: <b>${catLabel(mine.category)} — ${h(mine.dish_name)}</b><br>
+        A sua reserva: <b>${catLabel(mine.category, mine.kind)} — ${h(mine.dish_name)}</b><br>
         <span class="small">Registada em ${dateTimeOf(mine.updated_at)} · <a href="/api/me/orders/${u.meal_date}/pdf" target="_blank" rel="noopener">ver comprovativo PDF</a></span>
       </div></div>`;
     }
@@ -486,7 +492,7 @@
     if (u.open) {
       const changed = sel && (!mine || mine.dish_id !== sel);
       const label = mine ? "Guardar alteração" : "Confirmar escolha";
-      const chosen = sel && dishById[sel] ? `${catLabel(dishById[sel].category)}: ${dishById[sel].name}` : "";
+      const chosen = sel && dishById[sel] ? `${catLabel(dishById[sel].category, dishById[sel].kind)}: ${dishById[sel].name}` : "";
       actions = `
         <div class="actions ${mine ? "" : "single"}">
           <button class="btn btn-accent" data-action="save" data-date="${u.meal_date}" ${changed ? "" : "disabled"}>
@@ -616,11 +622,11 @@
       const pend = d.orders.filter((o) => !o.confirmed_at);
       document.getElementById("k-confirmed").innerHTML = conf.length ? conf.map((o) => `
         <li>${avatarHtml(o, "sm")}<span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
-        <div class="sub">${catLabel(o.category)} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="tick">✓ ${timeOf(o.confirmed_at)}</span></li>`).join("")
+        <div class="sub">${catLabel(o.category, o.kind)} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="tick">✓ ${timeOf(o.confirmed_at)}</span></li>`).join("")
         : `<li class="empty" style="display:block">Ainda ninguém confirmou presença.</li>`;
       document.getElementById("k-pending").innerHTML = pend.length ? pend.map((o) => `
         <li>${avatarHtml(o, "sm")}<span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
-        <div class="sub">${catLabel(o.category)} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="wait">a aguardar</span></li>`).join("")
+        <div class="sub">${catLabel(o.category, o.kind)} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="wait">a aguardar</span></li>`).join("")
         : `<li class="empty" style="display:block">${d.orders.length ? "Todas as reservas foram confirmadas. 🎉" : "Não há reservas para este dia."}</li>`;
       document.getElementById("k-live").textContent = `Em tempo real · atualizado às ${d.server_time.slice(11, 19)}`;
     };
@@ -693,7 +699,7 @@
         </section>
         <div class="kitchen-layout" style="margin-top:16px">
           <section class="card"><h2>Quantidades por prato</h2>
-            <ul class="list">${d.dishes.length ? d.dishes.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${catLabel(x.category)}</div></div><b style="font-size:1.4rem">${x.count}</b></li>`).join("")
+            <ul class="list">${d.dishes.length ? d.dishes.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${catLabel(x.category, x.kind)}</div></div><b style="font-size:1.4rem">${x.count}</b></li>`).join("")
               : `<li class="empty" style="display:block">Sem pedidos para este dia.</li>`}</ul>
           </section>
           <section class="card"><h2>Por empresa</h2>
@@ -704,7 +710,7 @@
         </div>
         <section class="card" style="margin-top:16px"><h2>Lista nominal por prato</h2>
           ${d.dishes.length ? d.dishes.map((x) => `
-            <div class="ol-group ${x.category}"><div class="ol-head">${catLabel(x.category)} — ${h(x.dish_name)} <span>(${x.count})</span></div>
+            <div class="ol-group ${x.category}"><div class="ol-head">${catLabel(x.category, x.kind)} — ${h(x.dish_name)} <span>(${x.count})</span></div>
               <ul>${x.people.slice().sort((a, b) => (a.company + a.name).localeCompare(b.company + b.name)).map((p) => `<li>${h(p.name)} <small>${h(p.company)}</small></li>`).join("")}</ul></div>`).join("")
             : `<p class="muted">Sem pedidos.</p>`}
         </section>`;
@@ -742,9 +748,19 @@
     try { d = await api("GET", `/api/admin/menus/${date}`); } catch (e) { toast(e.message, "err"); return; }
     const dishes = {};
     CATS.forEach((c) => {
-      // espaços fixos por categoria (2 de carne, 1 de peixe, 1 vegan, 1 de dieta)
-      dishes[c] = d.menu ? (d.menu.dishes[c] || []).map((x) => ({ id: x.id, name: x.name })) : [];
-      while (dishes[c].length < CAT_MAX[c]) dishes[c].push({ id: null, name: "" });
+      // espaços fixos por categoria (carne vermelha + carne branca, 1 de peixe, 1 vegan, 1 de dieta)
+      const saved = d.menu ? (d.menu.dishes[c] || []).map((x) => ({ id: x.id, name: x.name, kind: x.kind || "" })) : [];
+      if (c === "carne") {
+        const slots = MEAT_KINDS.map((k) => saved.find((x) => x.kind === k) || null);
+        saved.filter((x) => !MEAT_KINDS.includes(x.kind)).forEach((x) => {   // pratos antigos sem tipo: 1.º livre, 2.º livre
+          const i = slots.indexOf(null);
+          if (i >= 0) slots[i] = x;
+        });
+        dishes[c] = slots.map((x, i) => ({ id: x ? x.id : null, name: x ? x.name : "", kind: MEAT_KINDS[i] }));
+      } else {
+        dishes[c] = saved;
+        while (dishes[c].length < CAT_MAX[c]) dishes[c].push({ id: null, name: "", kind: "" });
+      }
     });
     state.editor = { date, dishes, notes: d.menu ? d.menu.notes : "", exists: !!d.menu, orders: d.orders, open: d.open, long: d.long_date,
       mealDay: d.meal_day !== false, noMeal: d.no_meal_reason || "", nextDay: d.next_meal_day };
@@ -769,11 +785,11 @@
       <div class="cats">
       ${CATS.map((c) => `
         <div class="cat-block ${c}">
-          <span class="cat-label c-${c}">${CAT_ICON[c]} ${CAT_LABEL[c]} <small class="muted" style="text-transform:none;letter-spacing:0">${CAT_MAX[c] > 1 ? `(${CAT_MAX[c]} pratos)` : "(1 prato)"}</small></span>
+          <span class="cat-label c-${c}">${CAT_ICON[c]} ${CAT_LABEL[c]} <small class="muted" style="text-transform:none;letter-spacing:0">${c === "carne" ? "" : "(1 prato)"}</small></span>
           ${ed.dishes[c].map((d, i) => `
-            ${CAT_MAX[c] > 1 ? `<span class="slot-label">Prato ${i + 1}</span>` : ""}
+            ${c === "carne" ? `<span class="kind-label kind-${d.kind}">${KIND_LABEL[d.kind]}</span>` : ""}
             <div class="dish-input">
-              <input class="input" data-cat="${c}" data-i="${i}" value="${h(d.name)}" placeholder="${i === 1 ? "2.º prato (opcional)" : `Prato de ${CAT_LABEL[c].toLowerCase()}`}" maxlength="120" ${!ed.mealDay ? "disabled" : ""}>
+              <input class="input" data-cat="${c}" data-i="${i}" value="${h(d.name)}" placeholder="${c === "carne" ? `Prato de ${KIND_LABEL[d.kind].toLowerCase()}` : `Prato de ${CAT_LABEL[c].toLowerCase()}`}" maxlength="120" ${!ed.mealDay ? "disabled" : ""}>
               ${ed.dishes[c].length > CAT_MAX[c] ? `<button type="button" class="icon-btn" data-remove="${c}" data-i="${i}" aria-label="Remover prato">✕</button>` : ""}
             </div>`).join("")}
         </div>`).join("")}
@@ -798,14 +814,14 @@
     save.onclick = async () => {
       for (const c of CATS) {
         const n = ed.dishes[c].filter((d) => d.name.trim()).length;
-        if (!n) { toast(`A categoria ${CAT_LABEL[c]} é obrigatória: indique o prato.`, "err"); return; }
+        if (!n) { toast(c === "carne" ? "Indique pelo menos um prato de carne (vermelha ou branca)." : `A categoria ${CAT_LABEL[c]} é obrigatória: indique o prato.`, "err"); return; }
         if (n > CAT_MAX[c]) { toast(`A categoria ${CAT_LABEL[c]} tem no máximo ${CAT_MAX[c]} prato(s): remova o que está a mais.`, "err"); return; }
       }
       setBusy(save, true, "A publicar…");
       try {
         const r = await api("PUT", `/api/admin/menus/${ed.date}`, {
           notes: ed.notes,
-          dishes: Object.fromEntries(CATS.map((c) => [c, ed.dishes[c].filter((d) => d.name.trim()).map((d) => ({ id: d.id, name: d.name }))])),
+          dishes: Object.fromEntries(CATS.map((c) => [c, ed.dishes[c].filter((d) => d.name.trim()).map((d) => ({ id: d.id, name: d.name, kind: d.kind || "" }))])),
         });
         toast(r.message, "ok");
         loadEditor(ed.date);
@@ -831,7 +847,7 @@
       <li style="align-items:flex-start">
         <div class="grow">
           <div class="title">${h(cap(m.long_date))}</div>
-          <div class="menu-summary">${CATS.map((c) => `<div><b class="c-${c}">${CAT_LABEL[c]}</b> ${(m.dishes[c] || []).map((x) => h(x.name)).join(" · ")}</div>`).join("")}</div>
+          <div class="menu-summary">${CATS.map((c) => `<div><b class="c-${c}">${CAT_LABEL[c]}</b> ${(m.dishes[c] || []).map((x) => (c === "carne" && KIND_LABEL[x.kind] ? `<span class="muted small">${KIND_LABEL[x.kind].replace("Carne ", "")}:</span> ` : "") + h(x.name)).join(" · ")}</div>`).join("")}</div>
           <div class="small muted">${m.orders} reserva(s) · ${m.open ? "pedidos abertos" : "prazo encerrado"}</div>
         </div>
         ${m.meal_date >= today ? `<a class="btn btn-light btn-sm" href="#/cozinha/ementas?data=${m.meal_date}">Editar</a>` : `<a class="btn btn-light btn-sm" href="#/cozinha/reservas?data=${m.meal_date}">Ver</a>`}
@@ -876,7 +892,7 @@
               return `<tr>
                 <td><b>${h(o.user_name)}</b><div class="small muted">${h(o.user_email)}</div></td>
                 <td>${h(o.company || "—")}</td>
-                <td><span class="cat-label c-${o.category}">${catLabel(o.category)}</span></td>
+                <td><span class="cat-label c-${o.category}">${catLabel(o.category, o.kind)}</span></td>
                 <td>${h(o.dish_name)}</td>
                 <td class="small">${dateTimeOf(o.updated_at)}</td>
                 <td><span class="badge ${st[0]}" title="${h(o.email_error)}">${st[1]}</span>
@@ -1174,7 +1190,7 @@
               : `<tr><td colspan="${CATS.length + 3}" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
           </section>
           <section class="card"><h2>Totais por prato</h2>
-            <ul class="list">${d.per_dish.length ? d.per_dish.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${catLabel(x.category)}</div></div><b>${x.count}</b></li>`).join("")
+            <ul class="list">${d.per_dish.length ? d.per_dish.map((x) => `<li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.dish_name)}</div><div class="sub">${catLabel(x.category, x.kind)}</div></div><b>${x.count}</b></li>`).join("")
               : `<li class="empty" style="display:block">—</li>`}</ul>
           </section>
         </div>
@@ -1185,7 +1201,7 @@
         </section>
         <section class="card" style="margin-top:16px"><h2>Detalhe (${d.rows.length})</h2>
           <div class="table-wrap"><table class="data"><thead><tr><th>Data</th><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
-          <tbody>${d.rows.length ? d.rows.map((r) => `<tr><td>${shortDate(r.meal_date)}</td><td><b>${h(r.user_name)}</b></td><td>${h(r.company || "—")}</td><td><span class="cat-label c-${r.category}">${catLabel(r.category)}</span></td><td>${h(r.dish_name)}</td>
+          <tbody>${d.rows.length ? d.rows.map((r) => `<tr><td>${shortDate(r.meal_date)}</td><td><b>${h(r.user_name)}</b></td><td>${h(r.company || "—")}</td><td><span class="cat-label c-${r.category}">${catLabel(r.category, r.kind)}</span></td><td>${h(r.dish_name)}</td>
             <td>${r.confirmed_at ? `<span class="tick">✓ ${timeOf(r.confirmed_at)}</span>` : `<span class="wait">—</span>`}</td></tr>`).join("")
             : `<tr><td colspan="6" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
         </section>`;
@@ -1487,7 +1503,7 @@
           <button class="btn btn-danger btn-sm" data-pdel="${p.id}">Remover</button></li>`).join("")
         : `<li class="empty" style="display:block">Ainda não há impressoras configuradas. Procure na rede ou adicione pelo endereço IP.</li>`}</ul>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="np-auto" ${d.auto_print_list ? "checked" : ""}>
-        Imprimir de imediato a lista de pedidos na impressora predefinida quando os pedidos fecham (às ${h((state.session && state.session.deadline_label) || "15h00")})</label>
+        Imprimir de imediato a lista de pedidos na impressora predefinida quando os pedidos fecham (às ${h((state.session && state.session.deadline_label) || "15h30")})</label>
       <div class="kitchen-layout" style="margin-top:14px">
         <div>
           <h3>Procurar na rede</h3>
@@ -1607,7 +1623,9 @@
             ${u.emoji ? `<button class="btn btn-light" type="button" id="p-emoji-clear">Sem emoji</button>` : ""}
           </form>
         </section>
+        <div id="install-card" data-always="1" style="margin-top:16px"></div>
       </div>`;
+    refreshInstallUI();
     const saveEmoji = async (emoji) => {
       try { const r = await api("PUT", "/api/me/emoji", { emoji }); toast(r.message, "ok"); renderProfile(); }
       catch (e) { toast(e.message, "err"); }
@@ -1690,22 +1708,111 @@
     };
   }
 
-  // ------------------------------------------------------------------ PWA
-  function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent); }
+  // ------------------------------------------------------------------ PWA: instalar a app (Android, iPhone, Windows)
+  const ua = navigator.userAgent;
+  function isIOS() { return /iphone|ipad|ipod/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1); }
+  function isAndroid() { return /android/i.test(ua); }
   function isStandalone() { return window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true; }
+  const STORE_KEY = "refeitorio-instalar-dispensado";
+  const dismissed = () => { try { return localStorage.getItem(STORE_KEY) === "1"; } catch (e) { return false; } };
+  const setDismissed = () => { try { localStorage.setItem(STORE_KEY, "1"); } catch (e) { /* sem armazenamento */ } };
 
-  let deferredPrompt = null;
+  let deferredPrompt = null;   // pedido de instalação do browser (Chrome/Edge em Android e Windows)
+  let justInstalled = false;
+
+  // Passos de instalação para cada aparelho/browser
+  function installSteps() {
+    if (isIOS()) {
+      const safari = /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS/.test(ua);
+      return { device: "iPhone / iPad", steps: [
+        safari ? "Toque no botão <b>Partilhar</b> <span class='kbd'>⬆️</span> (em baixo, ou ao lado do endereço)."
+          : "Toque no botão <b>Partilhar</b> <span class='kbd'>⬆️</span> (no Chrome fica ao lado do endereço; se não aparecer, abra esta página no <b>Safari</b>).",
+        "Deslize e escolha <b>Adicionar ao ecrã principal</b> <span class='kbd'>➕</span>.",
+        "Confirme em <b>Adicionar</b>. O ícone «Refeitório» fica no ecrã principal, como uma app.",
+      ] };
+    }
+    if (isAndroid()) {
+      return { device: "Android", steps: [
+        "Toque no menu <span class='kbd'>⋮</span> do browser (canto superior direito).",
+        "Escolha <b>Instalar app</b> (ou <b>Adicionar ao ecrã principal</b>).",
+        "Confirme em <b>Instalar</b>. A app fica no ecrã principal e na lista de aplicações.",
+      ] };
+    }
+    const windows = /Windows/i.test(ua);
+    if (/Firefox/i.test(ua)) {
+      return { device: windows ? "Windows" : "computador", steps: [
+        "O Firefox não instala apps de páginas web. Abra este endereço no <b>Microsoft Edge</b> ou no <b>Google Chrome</b>.",
+        "Depois clique no ícone <b>Instalar</b> <span class='kbd'>⊕</span> na barra de endereço e confirme.",
+      ] };
+    }
+    if (/Safari/.test(ua) && !/Chrome|Chromium|Edg\//.test(ua)) {
+      return { device: "Mac", steps: ["No Safari, menu <b>Ficheiro → Adicionar à Dock</b>."] };
+    }
+    const edge = /Edg\//.test(ua);
+    return { device: windows ? "Windows" : "computador", steps: [
+      `Clique no ícone <b>Instalar</b> <span class='kbd'>⊕</span> no lado direito da barra de endereço${edge ? " (ou menu <span class='kbd'>…</span> → <b>Aplicações</b> → <b>Instalar este site como aplicação</b>)" : " (ou menu <span class='kbd'>⋮</span> → <b>Transmitir, guardar e partilhar</b> → <b>Instalar página como app</b>)"}.`,
+      `Confirme em <b>Instalar</b>. A app abre na sua própria janela e fica no menu Iniciar${windows ? " e pode ser afixada na barra de tarefas" : ""}.`,
+    ] };
+  }
+
+  function refreshInstallUI() {
+    // botão no rodapé
+    const slot = document.getElementById("install-slot");
+    if (slot) {
+      slot.innerHTML = deferredPrompt && !isStandalone() ? `<button class="btn btn-accent btn-sm" id="install-btn">📲 Instalar app</button>` : "";
+      const b = document.getElementById("install-btn");
+      if (b) b.onclick = installNow;
+    }
+    // cartão dentro da app (área do colaborador e «O meu perfil»)
+    const card = document.getElementById("install-card");
+    if (!card) return;
+    const always = card.dataset.always === "1";
+    if (isStandalone() || justInstalled) {
+      card.innerHTML = always ? `<section class="card install-card"><div class="eyebrow">📲 App</div>
+        <p style="margin:0">✅ A app está instalada neste aparelho.</p></section>` : "";
+      return;
+    }
+    if (!always && dismissed()) { card.innerHTML = ""; return; }
+    const info = installSteps();
+    const secure = window.isSecureContext;
+    card.innerHTML = `
+      <section class="card install-card">
+        <div class="install-head">
+          <img src="/static/icons/icon-192.png" alt="" width="52" height="52">
+          <div><div class="eyebrow">Instalar a app · ${h(info.device)}</div>
+            <h2 style="margin:0">Tenha o Refeitório no ${isIOS() || isAndroid() ? "ecrã principal" : "computador"}</h2></div>
+        </div>
+        <p class="small muted" style="margin:8px 0 0">Abre com um toque, em ecrã inteiro, como as outras apps — sem lojas de aplicações.</p>
+        ${!secure ? `<div class="notice notice-warn" style="margin-top:10px"><span class="ico">🔒</span><div>A instalação só fica disponível quando a app é aberta pelo endereço seguro (<b>https://</b>). Peça o endereço à Administração.</div></div>`
+          : deferredPrompt ? `<button class="btn btn-accent btn-block" id="install-now" style="margin-top:12px">📲 Instalar agora</button>`
+          : `<ol class="install-steps">${info.steps.map((x) => `<li>${x}</li>`).join("")}</ol>`}
+        ${always ? "" : `<button class="btn-link small" id="install-dismiss" type="button">Agora não</button>`}
+      </section>`;
+    const now = document.getElementById("install-now");
+    if (now) now.onclick = installNow;
+    const dis = document.getElementById("install-dismiss");
+    if (dis) dis.onclick = () => { setDismissed(); card.innerHTML = ""; toast("Pode instalar mais tarde em «O meu perfil».", "ok"); };
+  }
+
+  async function installNow() {
+    if (!deferredPrompt) return refreshInstallUI();
+    deferredPrompt.prompt();
+    const choice = await deferredPrompt.userChoice.catch(() => null);
+    deferredPrompt = null;
+    if (choice && choice.outcome === "accepted") justInstalled = true;
+    refreshInstallUI();
+  }
+
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
     deferredPrompt = e;
-    const slot = document.getElementById("install-slot");
-    slot.innerHTML = `<button class="btn btn-accent btn-sm" id="install-btn">📲 Instalar app</button>`;
-    document.getElementById("install-btn").onclick = async () => {
-      deferredPrompt.prompt();
-      await deferredPrompt.userChoice;
-      deferredPrompt = null;
-      slot.innerHTML = "";
-    };
+    refreshInstallUI();
+  });
+  window.addEventListener("appinstalled", () => {
+    justInstalled = true;
+    deferredPrompt = null;
+    refreshInstallUI();
+    toast("App instalada! Já a pode abrir a partir do ecrã principal / menu Iniciar.", "ok");
   });
 
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {

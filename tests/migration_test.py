@@ -110,6 +110,9 @@ def main():
     conn.rollback()
     cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
     check("avatar_emoji" in cols, "coluna do emoji de perfil acrescentada")
+    check("kind" in {r[1] for r in conn.execute("PRAGMA table_info(dishes)")}
+          and "dish_kind" in {r[1] for r in conn.execute("PRAGMA table_info(orders)")},
+          "separadores de carne vermelha/branca acrescentados (pratos e reservas)")
     check(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'user_avatars'").fetchone() is not None,
           "tabela das fotografias de perfil criada")
     conn.close()

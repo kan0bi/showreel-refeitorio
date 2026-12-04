@@ -158,7 +158,7 @@ SMTP_FROM='$SMTP_FROM'
 KITCHEN_EMAIL='$KITCHEN_EMAIL'
 
 APP_PORT=$APP_PORT
-ORDER_DEADLINE_TIME=15:00
+ORDER_DEADLINE_TIME=15:30
 DEADLINE_WEEKDAYS_ONLY=true
 AUTO_ORDERS_LIST=true
 APP_TIMEZONE=Europe/Lisbon
@@ -172,10 +172,11 @@ EOF
   ok "Configuração guardada em $ENV_FILE"
 else
   ok "Configuração existente mantida ($ENV_FILE). Use --reconfigurar para a refazer."
-  # Versão 2: o prazo dos pedidos passou das 14h30 para as 15h00 (só muda se ainda estiver no valor antigo)
-  if grep -qE "^ORDER_DEADLINE_TIME=['\"]?14:30['\"]?\s*$" "$ENV_FILE"; then
-    sed -i -E "s/^ORDER_DEADLINE_TIME=.*/ORDER_DEADLINE_TIME=15:00/" "$ENV_FILE"
-    ok "Prazo dos pedidos atualizado: 14h30 → 15h00"
+  # O prazo dos pedidos passou para as 15h30 (só muda se ainda estiver num dos valores antigos: 14:30 ou 15:00)
+  if grep -qE "^ORDER_DEADLINE_TIME=['\"]?(14:30|15:00)['\"]?\s*$" "$ENV_FILE"; then
+    OLD_DL="$(grep -E '^ORDER_DEADLINE_TIME=' "$ENV_FILE" | head -1 | cut -d= -f2 | tr -d "'\" ")"
+    sed -i -E "s/^ORDER_DEADLINE_TIME=.*/ORDER_DEADLINE_TIME=15:30/" "$ENV_FILE"
+    ok "Prazo dos pedidos atualizado: ${OLD_DL} → 15:30"
   fi
 fi
 APP_PORT="$(grep -E '^APP_PORT=' "$ENV_FILE" | cut -d= -f2 | tr -d "'\"" || true)"

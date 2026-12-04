@@ -1,6 +1,6 @@
 /* Service worker básico: guarda a "casca" da app para abrir rapidamente e funcionar sem rede.
    Os dados (/api) vão sempre ao servidor — nunca ficam em cache. */
-const CACHE = "refeitorio-v5";
+const CACHE = "refeitorio-v8";
 const SHELL = [
   "/",
   "/static/css/styles.css",
@@ -11,7 +11,7 @@ const SHELL = [
   "/static/icons/apple-touch-icon.png",
   "/static/icons/favicon-48.png",
   "/static/icons/icon.svg",
-  "/static/img/logo-showreel-branco.png",
+  "/static/img/logo-gni-claro.png",
 ];
 
 self.addEventListener("install", (event) => {

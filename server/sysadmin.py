@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from . import config, db, mailer, pdfs, printers, security, settings, timeutil, verify
 from .app import _session, require_sysadmin
-from .db import CATEGORIES, CATEGORY_LABELS, CATEGORY_ORDER_SQL, ROLE_LABELS, ROLES
+from .db import CATEGORIES, CATEGORY_LABELS, CATEGORY_ORDER_SQL, ROLE_LABELS, ROLES, dish_label
 
 # Contas que só ficam ativas depois de a pessoa confirmar o email
 VERIFIED_ROLES = ("sysadmin", "kitchen")
@@ -287,7 +287,8 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         raise HTTPException(400, "A data final tem de ser igual ou posterior à data inicial.")
     if (end - start).days > 366:
         raise HTTPException(400, "Escolha um período de no máximo um ano.")
-    sql = """SELECT o.id, o.meal_date, o.category, o.dish_name, o.created_at, o.updated_at, o.confirmed_at,
+    sql = """SELECT o.id, o.meal_date, o.category, o.dish_kind AS kind, o.dish_name, o.created_at, o.updated_at,
+                    o.confirmed_at,
                     u.id AS user_id, u.name AS user_name, u.email AS user_email, u.company AS company
                FROM orders o JOIN users u ON u.id = o.user_id
               WHERE o.meal_date BETWEEN ? AND ?"""
@@ -312,7 +313,7 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         who = conn.execute("SELECT name FROM users WHERE id = ?", (user_id,)).fetchone() if user_id else None
 
     per_day: dict[str, dict] = {}
-    per_dish: dict[tuple[str, str], int] = {}
+    per_dish: dict[tuple[str, str, str], int] = {}
     per_company: dict[str, dict] = {}
     totals = {c: 0 for c in CATEGORIES}
     confirmed = 0
@@ -322,7 +323,8 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         d[r["category"]] += 1
         d["total"] += 1
         totals[r["category"]] += 1
-        per_dish[(r["category"], r["dish_name"])] = per_dish.get((r["category"], r["dish_name"]), 0) + 1
+        key = (r["category"], r["kind"], r["dish_name"])
+        per_dish[key] = per_dish.get(key, 0) + 1
         comp = per_company.setdefault(r["company"] or "Sem empresa",
                                       {"company": r["company"] or "Sem empresa", **{c: 0 for c in CATEGORIES}, "total": 0})
         comp[r["category"]] += 1
@@ -344,9 +346,9 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         "from": start.isoformat(), "to": end.isoformat(), "label": " · ".join(parts),
         "rows": rows,
         "per_day": list(per_day.values()),
-        "per_dish": [{"category": c, "dish_name": n, "count": k}
-                     for (c, n), k in sorted(per_dish.items(), key=lambda x: (
-                         CATEGORIES.index(x[0][0]) if x[0][0] in CATEGORIES else 99, -x[1]))],
+        "per_dish": [{"category": c, "kind": kd, "label": dish_label(c, kd), "dish_name": n, "count": k}
+                     for (c, kd, n), k in sorted(per_dish.items(), key=lambda x: (
+                         CATEGORIES.index(x[0][0]) if x[0][0] in CATEGORIES else 99, x[0][1] != "vermelha", -x[1]))],
         "per_company": sorted(per_company.values(), key=lambda c: (
             config.COMPANIES.index(c["company"]) if c["company"] in config.COMPANIES else 99, c["company"])),
         "totals": {**totals, "total": len(rows), "confirmed": confirmed},
@@ -387,7 +389,7 @@ def _csv_bytes(data: dict) -> bytes:
     w.writerow(["Data", "Dia", "Nome", "Empresa", "Email", "Categoria", "Prato", "Registo", "Presença confirmada"])
     for r in data["rows"]:
         w.writerow([timeutil.short_date(date.fromisoformat(r["meal_date"])), r["long_date"].split(",")[0],
-                    r["user_name"], r["company"], r["user_email"], CATEGORY_LABELS.get(r["category"], r["category"]),
+                    r["user_name"], r["company"], r["user_email"], dish_label(r["category"], r.get("kind", "")),
                     r["dish_name"],
                     timeutil.fmt_datetime(r["updated_at"]), timeutil.fmt_datetime(r["confirmed_at"]) or "não"])
     return ("﻿" + buf.getvalue()).encode("utf-8")  # BOM para o Excel abrir os acentos corretamente
@@ -439,10 +441,10 @@ def print_list(request: Request):
         f"<tr><td colspan='{len(CATEGORIES) + 3}' class='empty'>Sem refeições no período.</td></tr>"
     detail = "".join(
         f"<tr><td>{timeutil.short_date(date.fromisoformat(r['meal_date']))}</td><td>{e(r['user_name'])}</td><td>{e(r['company'] or '—')}</td>"
-        f"<td><span class='cat {r['category']}'>{CATEGORY_LABELS.get(r['category'], r['category'])}</span></td>"
+        f"<td><span class='cat {r['category']}'>{dish_label(r['category'], r.get('kind', ''))}</span></td>"
         f"<td>{e(r['dish_name'])}</td><td>{'✓ ' + timeutil.fmt_time(r['confirmed_at']) if r['confirmed_at'] else '—'}</td></tr>"
         for r in data["rows"]) or "<tr><td colspan='6' class='empty'>Sem refeições no período.</td></tr>"
-    dishes = "".join(f"<li><span class='cat {d['category']}'>{CATEGORY_LABELS.get(d['category'], d['category'])}</span> "
+    dishes = "".join(f"<li><span class='cat {d['category']}'>{dish_label(d['category'], d.get('kind', ''))}</span> "
                      f"{d['count']} × {e(d['dish_name'])}</li>" for d in data["per_dish"]) or "<li>—</li>"
     companies = "".join(f"<tr><td>{e(c['company'])}</td>" + "".join(f"<td>{c[k]}</td>" for k in CATEGORIES)
                         + f"<td><b>{c['total']}</b></td></tr>" for c in data["per_company"]) \

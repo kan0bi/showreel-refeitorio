@@ -8,7 +8,7 @@ from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
 from . import timeutil
-from .db import CATEGORIES, CATEGORY_LABELS
+from .db import CATEGORIES, CATEGORY_LABELS, dish_label
 
 DARK = (17, 19, 24)
 ACCENT = (245, 183, 0)
@@ -103,7 +103,7 @@ def order_pdf(order: dict, action: str = "Novo pedido") -> bytes:
     pdf.set_fill_color(*color)
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 14)
-    pdf.cell(0, 12, t(f"  {CATEGORY_LABELS.get(cat, cat).upper()}  -  {order['dish_name']}"),
+    pdf.cell(0, 12, t(f"  {dish_label(cat, order.get('kind', '')).upper()}  -  {order['dish_name']}"),
              fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.ln(4)
 
@@ -111,7 +111,7 @@ def order_pdf(order: dict, action: str = "Novo pedido") -> bytes:
     _field(pdf, "Empresa", order.get("company") or "—")
     _field(pdf, "Email", order.get("user_email", ""))
     _field(pdf, "Data da refeição", f"{timeutil.long_date(meal)} ({timeutil.short_date(meal)})")
-    _field(pdf, "Categoria", CATEGORY_LABELS.get(cat, cat))
+    _field(pdf, "Categoria", dish_label(cat, order.get("kind", "")))
     _field(pdf, "Prato escolhido", order["dish_name"], highlight=True)
     _field(pdf, "Hora do registo", timeutil.fmt_datetime(order["updated_at"]))
     if order.get("created_at") and order["created_at"] != order["updated_at"]:
@@ -194,7 +194,7 @@ def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
         pdf.cell(26, 8, _clip(pdf, o.get("company") or "-", 24), fill=fill, new_x=XPos.RIGHT)
         pdf.set_text_color(*CAT_COLORS.get(o["category"], DARK))
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(22, 8, t(CATEGORY_LABELS.get(o["category"], o["category"])), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(22, 8, t(dish_label(o["category"], o.get("kind", ""))), fill=fill, new_x=XPos.RIGHT)
         pdf.set_font("Helvetica", "", 10)
         pdf.set_text_color(*DARK)
         pdf.cell(56, 8, _clip(pdf, o["dish_name"], 54), fill=fill, new_x=XPos.RIGHT)
@@ -227,7 +227,7 @@ def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
         pdf.cell(0, 7, t(f"Reservas sem confirmação de presença: {len(pending)}"),
                  new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_font("Helvetica", "", 9)
-        names = ", ".join(f"{o['user_name']} ({CATEGORY_LABELS.get(o['category'], '')})" for o in pending)
+        names = ", ".join(f"{o['user_name']} ({dish_label(o['category'], o.get('kind', ''))})" for o in pending)
         pdf.multi_cell(0, 5, t(names))
     return bytes(pdf.output())
 
@@ -302,7 +302,7 @@ def meals_list_pdf(data: dict) -> bytes:
     for d in data["per_dish"]:
         pdf.set_text_color(*CAT_COLORS.get(d["category"], DARK))
         pdf.set_font("Helvetica", "B", 9.5)
-        pdf.cell(22, 6, t(CATEGORY_LABELS.get(d["category"], d["category"])), new_x=XPos.RIGHT)
+        pdf.cell(22, 6, t(dish_label(d["category"], d.get("kind", ""))), new_x=XPos.RIGHT)
         pdf.set_text_color(*DARK)
         pdf.set_font("Helvetica", "", 9.5)
         pdf.cell(0, 6, t(f"{d['count']} x {d['dish_name']}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -340,7 +340,7 @@ def meals_list_pdf(data: dict) -> bytes:
         pdf.cell(48, 7, _clip(pdf, r["user_name"], 46), fill=fill, new_x=XPos.RIGHT)
         pdf.cell(26, 7, _clip(pdf, r.get("company") or "-", 24), fill=fill, new_x=XPos.RIGHT)
         pdf.set_text_color(*CAT_COLORS.get(r["category"], DARK))
-        pdf.cell(22, 7, t(CATEGORY_LABELS.get(r["category"], r["category"])), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(22, 7, t(dish_label(r["category"], r.get("kind", ""))), fill=fill, new_x=XPos.RIGHT)
         pdf.set_text_color(*DARK)
         pdf.cell(50, 7, _clip(pdf, r["dish_name"], 48), fill=fill, new_x=XPos.RIGHT)
         pdf.cell(18, 7, timeutil.fmt_time(r["confirmed_at"]) or "-", fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -405,7 +405,7 @@ def orders_list_pdf(data: dict) -> bytes:
         pdf.set_fill_color(*LIGHT)
         pdf.set_text_color(*CAT_COLORS.get(d["category"], DARK))
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(30, 8, t(CATEGORY_LABELS.get(d["category"], d["category"])), fill=fill, new_x=XPos.RIGHT)
+        pdf.cell(30, 8, t(dish_label(d["category"], d.get("kind", ""))), fill=fill, new_x=XPos.RIGHT)
         pdf.set_text_color(*DARK)
         pdf.set_font("Helvetica", "", 10)
         pdf.cell(126, 8, _clip(pdf, d["dish_name"], 124), fill=fill, new_x=XPos.RIGHT)
@@ -436,7 +436,7 @@ def orders_list_pdf(data: dict) -> bytes:
         pdf.set_fill_color(*CAT_COLORS.get(d["category"], DARK))
         pdf.set_text_color(255, 255, 255)
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 7, _clip(pdf, f"  {CATEGORY_LABELS.get(d['category'], d['category']).upper()} - {d['dish_name']}  ({d['count']})", 176),
+        pdf.cell(0, 7, _clip(pdf, f"  {dish_label(d['category'], d.get('kind', '')).upper()} - {d['dish_name']}  ({d['count']})", 176),
                  fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_text_color(*DARK)
         pdf.set_font("Helvetica", "", 9.5)

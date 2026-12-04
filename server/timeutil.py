@@ -1,11 +1,12 @@
 """Datas, horas, feriados e a regra do prazo (sempre no fuso de Lisboa).
 
 Só há almoços de segunda a sexta-feira, exceto feriados (nacionais + os que a Administração acrescentar).
-O prazo para pedir é às 15h00 (configurável) do dia útil anterior ao almoço.
+O prazo para pedir é às 15h30 (configurável) do dia útil anterior ao almoço.
 """
 from __future__ import annotations
 
 import json
+import threading
 import time as _time
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
@@ -75,15 +76,20 @@ def national_holidays(year: int) -> dict[date, str]:
 #   extra_holidays  = JSON [{"date": "2026-06-13", "name": "Santo António"} | {"date": "06-13", ...}]
 #                     "MM-DD" repete todos os anos; "AAAA-MM-DD" é só nesse dia
 #   holiday_carnaval = "1" para não haver almoço na terça-feira de Carnaval
-_extra_cache: dict = {"at": 0.0, "items": [], "carnaval": False}
+_extra_cache: dict = {"at": 0.0, "items": [], "carnaval": False, "gen": 0}
+_extra_lock = threading.Lock()
 
 
 def invalidate_holidays() -> None:
-    _extra_cache["at"] = 0.0
+    # nova «geração»: uma leitura que já estava a decorrer não pode repor os valores antigos
+    with _extra_lock:
+        _extra_cache["gen"] += 1
+        _extra_cache["at"] = 0.0
 
 
 def _extras() -> tuple[list[dict], bool]:
     if _time.monotonic() - _extra_cache["at"] > 30:
+        gen = _extra_cache["gen"]
         items, carnaval = [], False
         try:
             from . import db
@@ -94,7 +100,10 @@ def _extras() -> tuple[list[dict], bool]:
             carnaval = rows.get("holiday_carnaval") == "1"
         except Exception:  # base de dados ainda não criada, ou valor inválido
             pass
-        _extra_cache.update(at=_time.monotonic(), items=items, carnaval=carnaval)
+        with _extra_lock:
+            if gen != _extra_cache["gen"]:
+                return items, carnaval  # entretanto houve alterações: usa o que leu, sem guardar em memória
+            _extra_cache.update(at=_time.monotonic(), items=items, carnaval=carnaval)
     return _extra_cache["items"], _extra_cache["carnaval"]
 
 
@@ -145,8 +154,8 @@ def next_meal_day(after: date | None = None) -> date:
 # =========================================================================== prazo dos pedidos
 
 def deadline_for(meal_date: date) -> datetime:
-    """Prazo: 15h00 (configurável) do dia útil anterior à refeição — salta fins de semana e feriados.
-    Ex.: almoço de terça → segunda às 15h00; almoço de segunda → sexta às 15h00."""
+    """Prazo: 15h30 (configurável) do dia útil anterior à refeição — salta fins de semana e feriados.
+    Ex.: almoço de terça → segunda às 15h30; almoço de segunda → sexta às 15h30."""
     previous = meal_date - timedelta(days=1)
     if config.DEADLINE_WEEKDAYS_ONLY:
         for _ in range(40):

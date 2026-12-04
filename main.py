@@ -104,9 +104,9 @@ def _seed_demo() -> None:
     day1 = timeutil.next_meal_day(day0)
     day2 = timeutil.next_meal_day(day1)
     menus = {  # 2 pratos de carne, 1 de peixe, 1 vegan, 1 de dieta
-        day0: (["Frango assado com batata a murro", "Bifinhos de porco com cogumelos"], ["Bacalhau com grão e ovo"],
+        day0: (["Bifinhos de vitela com cogumelos", "Frango assado com batata a murro"], ["Bacalhau com grão e ovo"],
                ["Lasanha de legumes"], ["Peito de peru grelhado com legumes cozidos"]),
-        day1: (["Bife de peru grelhado com arroz de legumes", "Febras de porco com migas"],
+        day1: (["Febras de porco com migas", "Bife de peru grelhado com arroz de legumes"],
                ["Filetes de pescada com arroz de tomate"],
                ["Caril de grão com arroz basmati"], ["Pescada cozida com batata e brócolos"]),
         day2: (["Rojões com batata cozida", "Frango de caril"], ["Salmão no forno com legumes salteados"],
@@ -137,9 +137,10 @@ def _seed_demo() -> None:
                                     now_iso, now_iso)).lastrowid
             for cat, names in zip(db.CATEGORIES, cats):
                 for pos, name in enumerate(names):
+                    kind = db.MEAT_KINDS[pos] if cat == "carne" else ""   # 1.º carne vermelha, 2.º carne branca
                     dish_ids[(day, cat, pos)] = (conn.execute(
-                        "INSERT INTO dishes (menu_id, category, name, position) VALUES (?,?,?,?)",
-                        (menu_id, cat, name, pos)).lastrowid, name)
+                        "INSERT INTO dishes (menu_id, category, kind, name, position) VALUES (?,?,?,?,?)",
+                        (menu_id, cat, kind, name, pos)).lastrowid, name, kind)
         demo_orders = [
             (ids[0], day0, "peixe", None),
             (ids[1], day0, "carne", now_iso),
@@ -148,10 +149,10 @@ def _seed_demo() -> None:
             (ids[0], day1, "carne", None),
         ]
         for uid, day, cat, confirmed in demo_orders:
-            did, name = dish_ids[(day, cat, 0)]
-            conn.execute("INSERT INTO orders (user_id, meal_date, dish_id, category, dish_name, created_at, updated_at, "
-                         "confirmed_at, email_status) VALUES (?,?,?,?,?,?,?,?, 'enviado')",
-                         (uid, day.isoformat(), did, cat, name, now_iso, now_iso, confirmed))
+            did, name, kind = dish_ids[(day, cat, 0)]
+            conn.execute("INSERT INTO orders (user_id, meal_date, dish_id, category, dish_kind, dish_name, created_at, "
+                         "updated_at, confirmed_at, email_status) VALUES (?,?,?,?,?,?,?,?,?, 'enviado')",
+                         (uid, day.isoformat(), did, cat, kind, name, now_iso, now_iso, confirmed))
 
 
 def demo(port: int, open_browser: bool) -> None:

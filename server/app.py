@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import config, db, mailer, orderlist, pdfs, printers, security, settings, timeutil, verify
-from .db import CATEGORIES, CATEGORY_LABELS, CATEGORY_LIMITS
+from .db import CATEGORIES, CATEGORY_LABELS, CATEGORY_LIMITS, KIND_LABELS, MEAT_KINDS, dish_label
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("refeitorio")
@@ -28,7 +28,7 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
-    # Versão 2: a lista de pedidos passa a ser impressa automaticamente às 15h00 (ativado uma única vez;
+    # Versão 2: a lista de pedidos passa a ser impressa automaticamente às 15h30 (ativado uma única vez;
     # depois disso respeita-se o que a Administração escolher).
     if settings.get_raw().get("auto_print_v2") != "1":
         settings.save({"auto_print_list": "1", "auto_print_v2": "1"})
@@ -195,6 +195,7 @@ class OrderIn(BaseModel):
 class DishIn(BaseModel):
     id: int | None = None
     name: str
+    kind: str = ""      # carne: "vermelha" ou "branca"
 
 
 class MenuIn(BaseModel):
@@ -428,7 +429,7 @@ def confirm_email(token: str = ""):
     page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} — SHOWREEL REFEITORIO</title>
 <link rel="stylesheet" href="/static/css/styles.css"></head><body>
-<header class="topbar"><div class="topbar-inner"><a class="brand" href="/" aria-label="SHOWREEL REFEITORIO — início"><img class="brand-logo" src="/static/img/logo-showreel-branco.png" alt="SHOWREEL audiovisuais" width="151" height="38"></a></div>
+<header class="topbar"><div class="topbar-inner"><a class="brand" href="/" aria-label="SHOWREEL REFEITORIO — início"><img class="brand-logo" src="/static/img/logo-gni-claro.png" alt="Grupo Nova Imagem" width="113" height="38"></a></div>
 <div class="filmstrip"></div></header>
 <main class="container"><div class="auth-wrap"><div class="card center" style="margin-top:30px">
 <div style="font-size:3rem">{icon}</div><h1>{title}</h1><p>{html.escape(message)}</p>
@@ -446,7 +447,7 @@ def logout(response: Response):
 
 def _order_for(conn, user_id: int, meal_date: str) -> dict | None:
     row = conn.execute(
-        "SELECT id, meal_date, dish_id, category, dish_name, created_at, updated_at, confirmed_at "
+        "SELECT id, meal_date, dish_id, category, dish_kind AS kind, dish_name, created_at, updated_at, confirmed_at "
         "FROM orders WHERE user_id = ? AND meal_date = ?", (user_id, meal_date)).fetchone()
     return dict(row) if row else None
 
@@ -576,7 +577,7 @@ def overview(user: dict = Depends(require_user)):
 
 def _full_order(conn, order_id: int) -> dict | None:
     row = conn.execute(
-        """SELECT o.*, u.name AS user_name, u.email AS user_email, u.company AS company
+        """SELECT o.*, o.dish_kind AS kind, u.name AS user_name, u.email AS user_email, u.company AS company
              FROM orders o JOIN users u ON u.id = o.user_id WHERE o.id = ?""", (order_id,)).fetchone()
     return dict(row) if row else None
 
@@ -607,12 +608,12 @@ def process_order_email(order_id: int, action: str) -> None:
         try:
             mailer.send(
                 subject=f"[Refeitório] {action}: {order['user_name']} — {timeutil.short_date(meal)} — "
-                        f"{CATEGORY_LABELS.get(order['category'], order['category'])}",
+                        f"{dish_label(order['category'], order.get('kind', ''))}",
                 body=(f"{action}\n\n"
                       f"Nome: {order['user_name']} <{order['user_email']}>\n"
                       f"Empresa: {order.get('company') or '—'}\n"
                       f"Data da refeição: {timeutil.long_date(meal)}\n"
-                      f"Categoria: {CATEGORY_LABELS.get(order['category'], order['category'])}\n"
+                      f"Categoria: {dish_label(order['category'], order.get('kind', ''))}\n"
                       f"Prato: {order['dish_name']}\n"
                       f"Hora do registo: {timeutil.fmt_datetime(order['updated_at'])}\n\n"
                       "Segue em anexo o comprovativo em PDF.\n— SHOWREEL REFEITORIO"),
@@ -625,7 +626,7 @@ def process_order_email(order_id: int, action: str) -> None:
         conn.execute("UPDATE orders SET email_status = ?, email_error = ? WHERE id = ?", (status, error, order_id))
 
 
-def send_cancel_email(name: str, email: str, meal_date: str, category: str, dish: str) -> None:
+def send_cancel_email(name: str, email: str, meal_date: str, category: str, dish: str, kind: str = "") -> None:
     if not settings.configured("orders"):
         return
     meal = date.fromisoformat(meal_date)
@@ -634,7 +635,7 @@ def send_cancel_email(name: str, email: str, meal_date: str, category: str, dish
             subject=f"[Refeitório] Pedido cancelado: {name} — {timeutil.short_date(meal)}",
             body=(f"Pedido cancelado pelo colaborador.\n\nNome: {name} <{email}>\n"
                   f"Data da refeição: {timeutil.long_date(meal)}\n"
-                  f"Prato anulado: {CATEGORY_LABELS.get(category, category)} — {dish}\n"
+                  f"Prato anulado: {dish_label(category, kind)} — {dish}\n"
                   f"Hora do cancelamento: {timeutil.now().strftime('%d/%m/%Y %H:%M:%S')}\n\n— SHOWREEL REFEITORIO"),
         )
     except mailer.MailError as exc:
@@ -652,7 +653,7 @@ def place_order(meal_date: str, body: OrderIn, background: BackgroundTasks,
         menu = db.menu_with_dishes(conn, meal.isoformat())
         if not menu:
             raise HTTPException(404, "Ainda não existe ementa publicada para este dia.")
-        dish = conn.execute("SELECT id, category, name FROM dishes WHERE id = ? AND menu_id = ?",
+        dish = conn.execute("SELECT id, category, kind, name FROM dishes WHERE id = ? AND menu_id = ?",
                             (body.dish_id, menu["id"])).fetchone()
         if not dish:
             raise HTTPException(400, "O prato escolhido já não está disponível. Atualize a página.")
@@ -662,15 +663,15 @@ def place_order(meal_date: str, body: OrderIn, background: BackgroundTasks,
                     "message": "Este prato já estava reservado."}
         if existing:
             conn.execute(
-                "UPDATE orders SET dish_id=?, category=?, dish_name=?, updated_at=?, "
+                "UPDATE orders SET dish_id=?, category=?, dish_kind=?, dish_name=?, updated_at=?, "
                 "email_status='a_enviar', email_error='' WHERE id=?",
-                (dish["id"], dish["category"], dish["name"], now_iso, existing["id"]))
+                (dish["id"], dish["category"], dish["kind"], dish["name"], now_iso, existing["id"]))
             order_id, action = existing["id"], "Alteração de pedido"
         else:
             cur = conn.execute(
-                "INSERT INTO orders (user_id, meal_date, dish_id, category, dish_name, created_at, updated_at, "
-                "email_status) VALUES (?,?,?,?,?,?,?, 'a_enviar')",
-                (user["id"], meal.isoformat(), dish["id"], dish["category"], dish["name"], now_iso, now_iso))
+                "INSERT INTO orders (user_id, meal_date, dish_id, category, dish_kind, dish_name, created_at, "
+                "updated_at, email_status) VALUES (?,?,?,?,?,?,?,?, 'a_enviar')",
+                (user["id"], meal.isoformat(), dish["id"], dish["category"], dish["kind"], dish["name"], now_iso, now_iso))
             order_id, action = cur.lastrowid, "Novo pedido"
         order = _order_for(conn, user["id"], meal.isoformat())
     background.add_task(process_order_email, order_id, action)
@@ -689,7 +690,7 @@ def cancel_order(meal_date: str, background: BackgroundTasks, user: dict = Depen
             raise HTTPException(404, "Não existe reserva para este dia.")
         conn.execute("DELETE FROM orders WHERE id = ?", (existing["id"],))
     background.add_task(send_cancel_email, user["name"], user["email"], meal.isoformat(),
-                        existing["category"], existing["dish_name"])
+                        existing["category"], existing["dish_name"], existing["kind"])
     return {"ok": True, "message": "Reserva cancelada. A cozinha foi informada."}
 
 
@@ -782,8 +783,20 @@ def save_menu(meal_date: str, body: MenuIn, _: bool = Depends(require_admin)):
                                  "exceto feriados.")
     cleaned: dict[str, list[DishIn]] = {}
     for cat in CATEGORIES:
-        items = [DishIn(id=d.id, name=" ".join(d.name.split())) for d in body.dishes.get(cat, [])]
+        items = [DishIn(id=d.id, name=" ".join(d.name.split()), kind=d.kind if cat == "carne" else "")
+                 for d in body.dishes.get(cat, [])]
         items = [d for d in items if d.name]
+        if cat == "carne":
+            # 1 prato de carne vermelha + 1 de carne branca (pratos sem tipo ficam nos espaços livres, por ordem)
+            free = [k for k in MEAT_KINDS if k not in {d.kind for d in items}]
+            for d in items:
+                if d.kind not in MEAT_KINDS:
+                    d.kind = free.pop(0) if free else ""
+            for k in MEAT_KINDS:
+                if sum(1 for d in items if d.kind == k) > 1:
+                    raise HTTPException(400, f"Só pode haver 1 prato de {KIND_LABELS[k].lower()}.")
+            if len(items) > len(MEAT_KINDS) or any(not d.kind for d in items):
+                raise HTTPException(400, "A carne tem no máximo 2 pratos: 1 de carne vermelha e 1 de carne branca.")
         if not items:
             raise HTTPException(400, f"A categoria {CATEGORY_LABELS[cat]} é obrigatória: indique pelo menos um prato.")
         limit = CATEGORY_LIMITS[cat]
@@ -812,12 +825,13 @@ def save_menu(meal_date: str, body: MenuIn, _: bool = Depends(require_admin)):
             for pos, d in enumerate(items):
                 if d.id and d.id in existing and existing[d.id]["category"] == cat:
                     kept.add(d.id)
-                    conn.execute("UPDATE dishes SET name = ?, position = ? WHERE id = ?", (d.name, pos, d.id))
-                    # correções ao nome do prato refletem-se nas reservas existentes
-                    conn.execute("UPDATE orders SET dish_name = ? WHERE dish_id = ?", (d.name, d.id))
+                    conn.execute("UPDATE dishes SET name = ?, kind = ?, position = ? WHERE id = ?",
+                                 (d.name, d.kind, pos, d.id))
+                    # correções ao nome/tipo do prato refletem-se nas reservas existentes
+                    conn.execute("UPDATE orders SET dish_name = ?, dish_kind = ? WHERE dish_id = ?", (d.name, d.kind, d.id))
                 else:
-                    conn.execute("INSERT INTO dishes (menu_id, category, name, position) VALUES (?,?,?,?)",
-                                 (menu_id, cat, d.name, pos))
+                    conn.execute("INSERT INTO dishes (menu_id, category, kind, name, position) VALUES (?,?,?,?,?)",
+                                 (menu_id, cat, d.kind, d.name, pos))
         for dish_id in set(existing) - kept:
             removed_with_orders += conn.execute(
                 "SELECT COUNT(*) FROM orders WHERE dish_id = ?", (dish_id,)).fetchone()[0]
@@ -1001,7 +1015,7 @@ def orders_list_print(request: Request, data: str = ""):
     e = html.escape
     t = d["totals"]
     dish_rows = "".join(
-        f"<tr><td><span class='cat {x['category']}'>{CATEGORY_LABELS.get(x['category'], x['category'])}</span></td>"
+        f"<tr><td><span class='cat {x['category']}'>{dish_label(x['category'], x.get('kind', ''))}</span></td>"
         f"<td>{e(x['dish_name'])}</td><td class='qty'>{x['count']}</td></tr>" for x in d["dishes"]) \
         or "<tr><td colspan='3' class='empty'>Sem pedidos para este dia.</td></tr>"
     comp_rows = "".join(
@@ -1009,7 +1023,7 @@ def orders_list_print(request: Request, data: str = ""):
         + f"<td><b>{c['total']}</b></td></tr>" for c in d["companies"]) \
         or f"<tr><td colspan='{len(CATEGORIES) + 2}' class='empty'>—</td></tr>"
     groups = "".join(
-        f"<div class='group {x['category']}'><h3>{CATEGORY_LABELS.get(x['category'], x['category'])} — {e(x['dish_name'])} "
+        f"<div class='group {x['category']}'><h3>{dish_label(x['category'], x.get('kind', ''))} — {e(x['dish_name'])} "
         f"<span>({x['count']})</span></h3><ul>"
         + "".join(f"<li>☐ {e(p['name'])} <small>{e(p['company'])}</small></li>"
                   for p in sorted(x["people"], key=lambda p: (p["company"], p["name"])))
@@ -1088,7 +1102,7 @@ def print_view(request: Request, data: str = ""):
 
     rows = "".join(
         f"<tr><td>{i}</td><td>{e(o['user_name'])}</td><td>{e(o['company'] or '—')}</td>"
-        f"<td><span class='cat {o['category']}'>{CATEGORY_LABELS.get(o['category'], o['category'])}</span></td>"
+        f"<td><span class='cat {o['category']}'>{dish_label(o['category'], o.get('kind', ''))}</span></td>"
         f"<td>{e(o['dish_name'])}</td><td>{timeutil.fmt_time(o['confirmed_at'])}</td></tr>"
         for i, o in enumerate(confirmed, start=1)
     ) or "<tr><td colspan='6' class='empty'>Ainda não há almoços confirmados para este dia.</td></tr>"
@@ -1104,7 +1118,7 @@ def print_view(request: Request, data: str = ""):
 
     pending_html = ""
     if pending:
-        names = ", ".join(f"{e(o['user_name'])} ({CATEGORY_LABELS.get(o['category'], o['category'])})" for o in pending)
+        names = ", ".join(f"{e(o['user_name'])} ({dish_label(o['category'], o.get('kind', ''))})" for o in pending)
         pending_html = f"<p class='pending'><strong>Reservas sem confirmação ({len(pending)}):</strong> {names}</p>"
 
     page = f"""<!doctype html>

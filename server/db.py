@@ -13,12 +13,25 @@ log = logging.getLogger("refeitorio.db")
 
 CATEGORIES = ("carne", "peixe", "vegan", "dieta")
 CATEGORY_LABELS = {"carne": "Carne", "peixe": "Peixe", "vegan": "Vegan", "dieta": "Dieta"}
-# Estrutura da ementa de cada dia: 2 pratos de carne, 1 de peixe, 1 vegan e 1 de dieta
+# Estrutura da ementa de cada dia: 2 pratos de carne (1 de carne vermelha + 1 de carne branca),
+# 1 de peixe, 1 vegan e 1 de dieta
 CATEGORY_LIMITS = {"carne": 2, "peixe": 1, "vegan": 1, "dieta": 1}
+# Separadores dentro da categoria Carne (cada um com 1 prato)
+MEAT_KINDS = ("vermelha", "branca")
+KIND_LABELS = {"vermelha": "Carne vermelha", "branca": "Carne branca"}
+
+
+def dish_label(category: str, kind: str = "") -> str:
+    """Ex.: 'Carne vermelha', 'Carne branca', 'Peixe'."""
+    if category == "carne" and kind in KIND_LABELS:
+        return KIND_LABELS[kind]
+    return CATEGORY_LABELS.get(category, category)
+
+
 # Ordem das categorias nas consultas SQL (ORDER BY ... )
 CATEGORY_ORDER_SQL = "CASE {col} WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 WHEN 'vegan' THEN 2 WHEN 'dieta' THEN 3 ELSE 9 END"
 # Versão do esquema da base de dados (PRAGMA user_version). Aumentar sempre que houver uma migração nova.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -102,6 +115,12 @@ MIGRATIONS = {
     "menus": [
         ("list_sent_at", "TEXT NOT NULL DEFAULT ''"),       # quando a lista de pedidos foi fechada/enviada
         ("list_status", "TEXT NOT NULL DEFAULT ''"),        # enviada / guardada / erro: ...
+    ],
+    "dishes": [
+        ("kind", "TEXT NOT NULL DEFAULT ''"),               # carne: 'vermelha' ou 'branca'
+    ],
+    "orders": [
+        ("dish_kind", "TEXT NOT NULL DEFAULT ''"),          # cópia do tipo de carne do prato escolhido
     ],
 }
 ROLES = ("user", "kitchen", "sysadmin")
@@ -229,12 +248,14 @@ def menu_with_dishes(conn: sqlite3.Connection, meal_date: str) -> dict | None:
     if not menu:
         return None
     rows = conn.execute(
-        "SELECT id, category, name FROM dishes WHERE menu_id = ? ORDER BY position, id",
+        "SELECT id, category, name, kind FROM dishes WHERE menu_id = ? "
+        "ORDER BY CASE kind WHEN 'vermelha' THEN 0 WHEN 'branca' THEN 1 ELSE 2 END, position, id",
         (menu["id"],),
     ).fetchall()
     dishes = {c: [] for c in CATEGORIES}
     for r in rows:
-        dishes.setdefault(r["category"], []).append({"id": r["id"], "name": r["name"]})
+        dishes.setdefault(r["category"], []).append(
+            {"id": r["id"], "name": r["name"], "kind": r["kind"], "label": dish_label(r["category"], r["kind"])})
     return {
         "id": menu["id"],
         "meal_date": menu["meal_date"],
@@ -249,13 +270,13 @@ def menu_with_dishes(conn: sqlite3.Connection, meal_date: str) -> dict | None:
 def day_orders(conn: sqlite3.Connection, meal_date: str) -> list[dict]:
     rows = conn.execute(
         """
-        SELECT o.id, o.meal_date, o.category, o.dish_name, o.created_at, o.updated_at,
+        SELECT o.id, o.meal_date, o.category, o.dish_kind AS kind, o.dish_name, o.created_at, o.updated_at,
                o.confirmed_at, o.email_status, o.email_error,
                u.id AS user_id, u.name AS user_name, u.email AS user_email, u.company AS company,
                u.avatar_emoji AS emoji, (SELECT a.updated_at FROM user_avatars a WHERE a.user_id = u.id) AS avatar_at
           FROM orders o JOIN users u ON u.id = o.user_id
          WHERE o.meal_date = ?
-         ORDER BY """ + CATEGORY_ORDER_SQL.format(col="o.category") + """,
+         ORDER BY """ + CATEGORY_ORDER_SQL.format(col="o.category") + """, o.dish_kind DESC,
                   u.name COLLATE NOCASE
         """,
         (meal_date,),
