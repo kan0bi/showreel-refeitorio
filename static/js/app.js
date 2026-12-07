@@ -403,15 +403,21 @@
         <ul>${tg.map((g) => `<li><b>${h(g.guest_name)}</b> · ${h(g.label)}: ${h(g.dish_name)} ${g.confirmed_at ? `<span class="tick">✓</span>` : ""}</li>`).join("")}</ul></div>` : "";
 
     let todayInner;
+    // A reserva de hoje é uma «senha de almoço»: o talão destaca-se ao confirmar e a senha fica carimbada
+    const senha = (stub) => `
+        <div class="senha ${t.confirmed_at ? "is-stamped" : ""}">
+          <div class="senha-corpo">
+            <span class="senha-cat"><i class="dot ${t.category === "carne" && t.kind === "branca" ? "carne_branca" : t.category}"></i>${catLabel(t.category, t.kind)}</span>
+            <div class="senha-prato">${h(t.dish_name)}</div>
+            ${t.confirmed_at ? `<div class="carimbo" aria-hidden="true">Confirmado<small>${timeOf(t.confirmed_at)}</small></div>` : ""}
+          </div>
+          <div class="senha-talao">${stub}</div>
+        </div>`;
     if (t && t.confirmed_at) {
-      todayInner = `
-        <div class="my-dish"><span class="cat-label c-${t.category}">${catLabel(t.category, t.kind)}</span><div class="name">${h(t.dish_name)}</div></div>
-        <div class="confirmed-big">✅ Almoço confirmado<small>Presença registada às ${timeOf(t.confirmed_at)}. Bom apetite!</small></div>`;
+      todayInner = senha(`<p class="senha-nota">Presença registada às ${timeOf(t.confirmed_at)}. Bom apetite!</p>`);
     } else if (t) {
-      todayInner = `
-        <div class="my-dish"><span class="cat-label c-${t.category}">${catLabel(t.category, t.kind)}</span><div class="name">${h(t.dish_name)}</div></div>
-        <button class="btn btn-hero btn-block" id="checkin"><span class="ico">🍽️</span> CONFIRMAR O MEU ALMOÇO</button>
-        <p class="small muted center" style="margin:10px 0 0">Carregue quando estiver no refeitório para confirmar a sua presença.</p>`;
+      todayInner = senha(`<button class="btn btn-hero btn-block" id="checkin">Confirmar o meu almoço</button>
+          <p class="senha-nota">Carregue quando estiver no refeitório.</p>`);
     } else if (tg.length && tg.some((g) => !g.confirmed_at)) {
       todayInner = `<p class="muted" style="margin-top:10px">Não tem reserva própria para hoje.</p>
         <button class="btn btn-hero btn-block" id="checkin"><span class="ico">👥</span> CONFIRMAR ALMOÇO DOS CONVIDADOS</button>`;
@@ -436,8 +442,7 @@
       <div class="user-layout">
         <aside class="side">
           <section class="card today-card">
-            <div class="eyebrow" style="display:flex;align-items:center;gap:8px">${avatarHtml(ov.user, "sm")} Hoje · Olá, ${firstName}${ov.user.company ? ` · ${h(ov.user.company)}` : ""}</div>
-            <h2>${h(cap(ov.today_long))}</h2>
+            <h2 class="today-date">Hoje<small>${h(cap(ov.today_long))}</small></h2>
             ${todayInner}
             ${guestsToday}
           </section>
@@ -503,7 +508,7 @@
 
     const catsHtml = cats.map((c) => `
       <div class="category">
-        <span class="cat-label c-${c}">${CAT_ICON[c] || "🍽️"} ${catLabel(c)}</span>
+        <span class="cat-label c-${c}">${catLabel(c)}</span>
         <div class="dish-list">
           ${menu.dishes[c].map((d) => `
             ${c === "carne" && KIND_LABEL[d.kind] ? `<span class="kind-label kind-${d.kind}">${KIND_LABEL[d.kind]}</span>` : ""}
@@ -548,7 +553,7 @@
     return `
       <article class="card">
         <div class="menu-head">
-          <div><div class="eyebrow">Almoço de</div><h2>${h(cap(u.long_date))}</h2></div>
+          <h2 class="menu-date">${h(cap(u.long_date))}</h2>
           ${badge}
         </div>
         ${menu.notes ? `<p class="small muted" style="margin:8px 0 0">📝 ${h(menu.notes)}</p>` : ""}

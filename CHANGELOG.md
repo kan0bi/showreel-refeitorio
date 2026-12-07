@@ -22,5 +22,8 @@ Primeira versão estável.
 - **Perfil:** fotografia ou emoji.
 - **Instalar a app:** Android, iPhone/iPad e Windows (PWA), com ícone do Grupo Nova Imagem.
 - **Imagem:** logótipo do Grupo Nova Imagem na app, nos impressos (A4, PDF, talão de 80 mm) e nos emails.
+- **Aspeto «senha de almoço»:** a reserva de hoje é uma senha amarela com picotado e talão para confirmar,
+  carimbada «Confirmado» depois da presença; cinzentos frios do logótipo GNI com o amarelo como único destaque;
+  letra Archivo (guardada no servidor, funciona sem internet).
 - **Atualizações sem perda de dados:** cópia de segurança antes de atualizar, a base de dados só é
   alterada acrescentando, e o instalador confirma no fim que contas, pedidos e ementas se mantêm.
