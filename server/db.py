@@ -31,7 +31,7 @@ def dish_label(category: str, kind: str = "") -> str:
 # Ordem das categorias nas consultas SQL (ORDER BY ... )
 CATEGORY_ORDER_SQL = "CASE {col} WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 WHEN 'vegan' THEN 2 WHEN 'dieta' THEN 3 ELSE 9 END"
 # Versão do esquema da base de dados (PRAGMA user_version). Aumentar sempre que houver uma migração nova.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -120,7 +120,8 @@ CREATE INDEX IF NOT EXISTS idx_guest_orders_host ON guest_orders(host_user_id, m
 
 # Todas as refeições de um dia: as reservas dos utilizadores + as dos seus convidados.
 # Os convidados têm id negativo (para não se confundirem com as reservas normais) e o nome
-# «Fulano (convidado de Ana Martins)»; contam para a empresa de quem convidou.
+# «Fulano (convidado de Ana Martins)»; contam para a empresa escolhida no convite
+# (ou, se não foi escolhida, para a empresa de quem convidou).
 GUEST_LABEL = "convidado de"
 MEALS_SQL = """
     SELECT o.id AS id, o.meal_date, o.category, o.dish_kind AS kind, o.dish_name, o.created_at, o.updated_at,
@@ -133,7 +134,7 @@ MEALS_SQL = """
     SELECT -g.id AS id, g.meal_date, g.category, g.dish_kind AS kind, g.dish_name, g.created_at, g.updated_at,
            g.confirmed_at, 'convidado' AS email_status, '' AS email_error,
            u.id AS user_id, g.guest_name || ' (""" + GUEST_LABEL + """ ' || u.name || ')' AS user_name,
-           u.email AS user_email, u.company AS company,
+           u.email AS user_email, COALESCE(NULLIF(g.company, ''), u.company) AS company,
            '👤' AS emoji, NULL AS avatar_at,
            1 AS is_guest, g.guest_name AS guest_name, u.name AS host_name
       FROM guest_orders g JOIN users u ON u.id = g.host_user_id
@@ -150,6 +151,9 @@ MIGRATIONS = {
         ("company", "TEXT NOT NULL DEFAULT ''"),            # Nova Imagem / Showreel / Light Film
         ("avatar_emoji", "TEXT NOT NULL DEFAULT ''"),       # emoji escolhido para o perfil
         ("can_invite", "INTEGER NOT NULL DEFAULT 0"),       # a Administração deixa pedir almoço para convidados
+    ],
+    "guest_orders": [
+        ("company", "TEXT NOT NULL DEFAULT ''"),            # empresa do convidado (vazio = a de quem convidou)
     ],
     "menus": [
         ("list_sent_at", "TEXT NOT NULL DEFAULT ''"),       # quando a lista de pedidos foi fechada/enviada

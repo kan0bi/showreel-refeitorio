@@ -4,6 +4,14 @@ A versão da app aparece no rodapé, em «O meu perfil» e nas Definições da c
 (e em `/healthz`). Está definida em `server/version.py`; cada versão publicada tem
 uma etiqueta no GitHub (`vX.Y.Z`).
 
+## v1.0.1 — 7 de dezembro de 2026
+
+- **Convites com empresa:** em cada convite escolhe-se a empresa do convidado (Nova Imagem, Showreel ou
+  Light Film; por omissão a de quem convida), e pode ser mudada até ao prazo. O convidado continua
+  associado à conta de quem convidou, mas conta para a empresa escolhida nas tabelas por empresa, totais,
+  PDFs, lista das 15h00 e Listas de refeições (incluindo o filtro por empresa).
+- Base de dados: só acrescenta a empresa aos convidados (com cópia de segurança antes de atualizar).
+
 ## v1.0.0 — 7 de dezembro de 2026
 
 Primeira versão estável.

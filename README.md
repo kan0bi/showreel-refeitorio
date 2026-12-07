@@ -70,8 +70,8 @@ inicial (Entrar) com o email e a palavra-passe. As credenciais iniciais (`admini
 
 **Convites (almoço para convidados):** em *Administração → Contas*, a opção **«👥 Pode fazer convites»** ativa,
 conta a conta, o separador **«Convites»**. Aí o utilizador reserva almoço para convidados (nome + prato, até 10 por dia,
-com o mesmo prazo das 15h00). Os convidados ficam registados na conta de quem convidou (com histórico), contam para a
-empresa dessa pessoa e entram na lista da cozinha, nos totais, nos PDFs, no email das 15h00, na impressão das 15h30 e nas
+com o mesmo prazo das 15h00). Os convidados ficam registados na conta de quem convidou (com histórico); em cada convite escolhe-se a
+empresa do convidado (Nova Imagem, Showreel ou Light Film — por omissão a de quem convida), e entram na lista da cozinha, nos totais, nos PDFs, no email das 15h00, na impressão das 15h30 e nas
 Listas de refeições (como «Nome (convidado de …)»). No dia, ficam confirmados quando quem convidou confirma o almoço.
 Desativar a opção impede novos convites; os que já estavam feitos mantêm-se.
 

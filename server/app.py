@@ -593,17 +593,28 @@ class GuestIn(BaseModel):
     meal_date: str
     guest_name: str
     dish_id: int
+    company: str = ""          # Nova Imagem / Light Film / Showreel (vazio = a de quem convida)
 
 
 class GuestUpdateIn(BaseModel):
     guest_name: str | None = None
     dish_id: int | None = None
+    company: str | None = None
+
+
+def _guest_company(company: str, host: dict) -> str:
+    company = (company or "").strip()
+    if not company:
+        return host.get("company") or ""
+    if company not in config.COMPANIES:
+        raise HTTPException(400, "Escolha uma empresa da lista: " + ", ".join(config.COMPANIES) + ".")
+    return company
 
 
 def _guests_for(conn, host_id: int, meal_date: str) -> list[dict]:
     rows = conn.execute(
-        "SELECT id, meal_date, guest_name, dish_id, category, dish_kind AS kind, dish_name, created_at, updated_at, "
-        "confirmed_at FROM guest_orders WHERE host_user_id = ? AND meal_date = ? ORDER BY id",
+        "SELECT id, meal_date, guest_name, company, dish_id, category, dish_kind AS kind, dish_name, created_at, "
+        "updated_at, confirmed_at FROM guest_orders WHERE host_user_id = ? AND meal_date = ? ORDER BY id",
         (host_id, meal_date)).fetchall()
     return [{**dict(r), "label": dish_label(r["category"], r["kind"])} for r in rows]
 
@@ -658,10 +669,11 @@ def my_guests(user: dict = Depends(require_inviter)):
             })
         # registo completo da conta (próximos e anteriores), do mais recente para o mais antigo
         history = conn.execute(
-            "SELECT id, meal_date, guest_name, category, dish_kind AS kind, dish_name, confirmed_at FROM guest_orders "
+            "SELECT id, meal_date, guest_name, company, category, dish_kind AS kind, dish_name, confirmed_at FROM guest_orders "
             "WHERE host_user_id = ? ORDER BY meal_date DESC, id LIMIT 200", (user["id"],)).fetchall()
         total = conn.execute("SELECT COUNT(*) FROM guest_orders WHERE host_user_id = ?", (user["id"],)).fetchone()[0]
-    return {"upcoming": upcoming, "per_day": GUESTS_PER_DAY, "total": total,
+    return {"upcoming": upcoming, "per_day": GUESTS_PER_DAY, "total": total, "companies": list(config.COMPANIES),
+            "my_company": user.get("company") or "",
             "history": [{**dict(h), "label": dish_label(h["category"], h["kind"]),
                          "long_date": timeutil.long_date(date.fromisoformat(h["meal_date"]))} for h in history]}
 
@@ -670,6 +682,7 @@ def my_guests(user: dict = Depends(require_inviter)):
 def add_guest(body: GuestIn, user: dict = Depends(require_inviter)):
     meal = _parse_date(body.meal_date)
     name = _clean_guest_name(body.guest_name)
+    company = _guest_company(body.company, user)
     now_iso = timeutil.iso_now()
     with db.session() as conn:
         dish = _guest_dish(conn, meal, body.dish_id)
@@ -678,14 +691,15 @@ def add_guest(body: GuestIn, user: dict = Depends(require_inviter)):
         if n >= GUESTS_PER_DAY:
             raise HTTPException(400, f"Máximo de {GUESTS_PER_DAY} convidados por dia.")
         gid = conn.execute(
-            "INSERT INTO guest_orders (host_user_id, meal_date, guest_name, dish_id, category, dish_kind, dish_name, "
-            "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            (user["id"], meal.isoformat(), name, dish["id"], dish["category"], dish["kind"], dish["name"],
+            "INSERT INTO guest_orders (host_user_id, meal_date, guest_name, company, dish_id, category, dish_kind, "
+            "dish_name, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (user["id"], meal.isoformat(), name, company, dish["id"], dish["category"], dish["kind"], dish["name"],
              now_iso, now_iso)).lastrowid
         guests = _guests_for(conn, user["id"], meal.isoformat())
     log.info("Convidado %s acrescentado por %s para %s", name, user["email"], meal.isoformat())
     return {"ok": True, "id": gid, "guests": guests,
-            "message": f"{name} convidado(a) para o almoço de {timeutil.short_date(meal)}: {dish['name']}."}
+            "message": f"{name} ({company or 'sem empresa'}) convidado(a) para o almoço de "
+                       f"{timeutil.short_date(meal)}: {dish['name']}."}
 
 
 @app.put("/api/guests/{guest_id}")
@@ -698,10 +712,11 @@ def update_guest(guest_id: int, body: GuestUpdateIn, user: dict = Depends(requir
         if not timeutil.orders_open(meal):
             raise HTTPException(403, _deadline_message(meal))
         name = _clean_guest_name(body.guest_name) if body.guest_name is not None else g["guest_name"]
+        company = _guest_company(body.company, user) if body.company is not None else g["company"]
         dish = _guest_dish(conn, meal, body.dish_id) if body.dish_id is not None else None
-        conn.execute("UPDATE guest_orders SET guest_name = ?, dish_id = ?, category = ?, dish_kind = ?, dish_name = ?, "
-                     "updated_at = ? WHERE id = ?",
-                     (name, dish["id"] if dish else g["dish_id"], dish["category"] if dish else g["category"],
+        conn.execute("UPDATE guest_orders SET guest_name = ?, company = ?, dish_id = ?, category = ?, dish_kind = ?, "
+                     "dish_name = ?, updated_at = ? WHERE id = ?",
+                     (name, company, dish["id"] if dish else g["dish_id"], dish["category"] if dish else g["category"],
                       dish["kind"] if dish else g["dish_kind"], dish["name"] if dish else g["dish_name"],
                       timeutil.iso_now(), guest_id))
         guests = _guests_for(conn, user["id"], g["meal_date"])

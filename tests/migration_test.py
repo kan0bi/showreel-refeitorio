@@ -117,6 +117,7 @@ def main():
           "convites: coluna acrescentada e desligada por omissão em todas as contas")
     check(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'guest_orders'").fetchone() is not None,
           "tabela dos convidados criada")
+    check("company" in {r[1] for r in conn.execute("PRAGMA table_info(guest_orders)")}, "convidados com empresa própria")
     check(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'user_avatars'").fetchone() is not None,
           "tabela das fotografias de perfil criada")
     conn.close()

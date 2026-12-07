@@ -1643,6 +1643,8 @@
     $app.innerHTML = `${userNav("convites")}<div id="inv-body"><div class="loading"><div class="spinner"></div></div></div>`;
     let d;
     try { d = await api("GET", "/api/me/guests"); } catch (e) { return; }
+    const companySelect = (attrs, selected) => `<select class="input ${attrs.includes("data-gcomp") ? "input-sm" : ""}" ${attrs} aria-label="Empresa">
+      ${d.companies.map((c) => `<option value="${h(c)}" ${c === selected ? "selected" : ""}>${h(c)}</option>`).join("")}</select>`;
     const dishOptions = (menu, selected) => CATS.filter((c) => (menu.dishes[c] || []).length).map((c) =>
       menu.dishes[c].map((x) => `<option value="${x.id}" ${x.id === selected ? "selected" : ""}>${h(catLabel(c, x.kind))} — ${h(x.name)}</option>`).join("")).join("");
     const dayCard = (u) => `
@@ -1652,12 +1654,14 @@
           <span class="badge ${u.guests.length ? "badge-open" : "badge-muted"}">👥 ${u.guests.length} convidado${u.guests.length === 1 ? "" : "s"}</span></div>
         ${u.guests.length ? `<ul class="list" style="margin-top:10px">${u.guests.map((g) => `
           <li><span class="dot ${g.category}"></span><div class="grow"><div class="title">${h(g.guest_name)}</div>
-            <div class="sub">${h(g.label)} · ${h(g.dish_name)}</div></div>
-            ${u.open ? `<select class="input input-sm" data-gdish="${g.id}" aria-label="Mudar prato">${dishOptions(u.menu, g.dish_id)}</select>
-            <button class="btn btn-danger btn-sm" data-gdel="${g.id}">Anular</button>` : ""}</li>`).join("")}</ul>` : ""}
+            <div class="sub">${g.company ? `<b>${h(g.company)}</b> · ` : ""}${h(g.label)} · ${h(g.dish_name)}</div></div>
+            ${u.open ? `<div class="guest-ctrl">${companySelect(`data-gcomp="${g.id}"`, g.company || d.my_company)}
+            <select class="input input-sm" data-gdish="${g.id}" aria-label="Mudar prato">${dishOptions(u.menu, g.dish_id)}</select>
+            <button class="btn btn-danger btn-sm" data-gdel="${g.id}">Anular</button></div>` : ""}</li>`).join("")}</ul>` : ""}
         ${u.open ? (u.guests.length >= d.per_day ? `<p class="small muted">Máximo de ${d.per_day} convidados por dia.</p>` : `
           <form class="invite-form" data-date="${u.meal_date}">
             <input class="input" name="guest_name" maxlength="80" placeholder="Nome do convidado" required>
+            ${companySelect('name="company" required', d.my_company)}
             <select class="input" name="dish_id" required><option value="">Escolha o prato…</option>${dishOptions(u.menu)}</select>
             <button class="btn btn-accent" type="submit">➕ Convidar</button>
           </form>`) : `<p class="small muted" style="margin-top:8px">${h(u.closed_message || "")}</p>`}
@@ -1668,7 +1672,7 @@
         <section>
           <div class="card"><div class="eyebrow">👥 Convites</div><h1 style="margin:0 0 6px">Almoço para convidados</h1>
             <p class="small muted" style="margin:0">Reserve almoço para visitas, clientes ou outras pessoas sem conta na app. Os convidados ficam
-              registados na sua conta, contam para a sua empresa e seguem na lista da cozinha. Aplica-se o mesmo prazo: até às ${deadlineText()}.
+              registados na sua conta e seguem na lista da cozinha, na empresa que escolher para cada convidado (Nova Imagem, Light Film ou Showreel). Aplica-se o mesmo prazo: até às ${deadlineText()}.
               No dia, os convidados ficam confirmados quando confirmar o seu almoço (ou com o botão «Confirmar almoço dos convidados»).</p></div>
           ${d.upcoming.length ? d.upcoming.map(dayCard).join("") : `<div class="card empty"><div class="big">📋</div><p>Ainda não há ementas publicadas para os próximos dias.</p></div>`}
         </section>
@@ -1678,7 +1682,7 @@
           <p class="small muted">${d.total} convidado(s) no total.</p>
           ${d.history.length ? `<ul class="list">${d.history.map((x) => `
             <li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.guest_name)}</div>
-              <div class="sub">${h(shortDate(x.meal_date))} · ${h(x.label)}: ${h(x.dish_name)}</div></div>
+              <div class="sub">${h(shortDate(x.meal_date))}${x.company ? ` · <b>${h(x.company)}</b>` : ""} · ${h(x.label)}: ${h(x.dish_name)}</div></div>
               ${x.confirmed_at ? `<span class="tick">✓ ${timeOf(x.confirmed_at)}</span>`
                 : x.meal_date > todayIso ? `<span class="badge badge-open">marcado</span>` : `<span class="wait">—</span>`}</li>`).join("")}</ul>`
             : `<div class="empty"><div class="big">🗂️</div><p>Ainda não convidou ninguém.</p></div>`}
@@ -1691,7 +1695,8 @@
         const btn = f.querySelector("button");
         setBusy(btn, true);
         try {
-          const r = await api("POST", "/api/guests", { meal_date: f.dataset.date, guest_name: f.guest_name.value, dish_id: Number(f.dish_id.value) });
+          const r = await api("POST", "/api/guests", { meal_date: f.dataset.date, guest_name: f.guest_name.value,
+            company: f.company.value, dish_id: Number(f.dish_id.value) });
           toast(r.message, "ok"); renderInvites();
         } catch (e) { toast(e.message, "err"); setBusy(btn, false); }
       };
@@ -1700,6 +1705,12 @@
       b.onclick = async () => {
         if (!confirm("Anular este convite?")) return;
         try { const r = await api("DELETE", `/api/guests/${b.dataset.gdel}`); toast(r.message, "ok"); renderInvites(); } catch (e) { toast(e.message, "err"); }
+      };
+    });
+    root.querySelectorAll("[data-gcomp]").forEach((sel) => {
+      sel.onchange = async () => {
+        try { const r = await api("PUT", `/api/guests/${sel.dataset.gcomp}`, { company: sel.value }); toast(`Empresa do convidado: ${sel.value}.`, "ok"); renderInvites(); }
+        catch (e) { toast(e.message, "err"); renderInvites(); }
       };
     });
     root.querySelectorAll("[data-gdish]").forEach((sel) => {

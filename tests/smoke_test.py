@@ -482,7 +482,23 @@ def main():
                                                     "active": True, "company": ana["company"], "can_invite": True})
     check(s == 200 and u.call("GET", "/api/session")[1]["user"]["can_invite"] == 1, "a Administração ativa os convites nesta conta")
     s, r = u.call("POST", "/api/guests", {"meal_date": later, "guest_name": "Carlos Visita", "dish_id": fish_id})
-    check(s == 200 and len(r["guests"]) == 1, "o utilizador convida uma pessoa para almoçar")
+    check(s == 200 and len(r["guests"]) == 1 and r["guests"][0]["company"] == ana["company"],
+          "o utilizador convida uma pessoa (sem escolher, fica na empresa de quem convida)")
+    other = next(c for c in ("Nova Imagem", "Light Film", "Showreel") if c != ana["company"])
+    s, r = u.call("POST", "/api/guests", {"meal_date": later, "guest_name": "Vera Parceira", "company": other, "dish_id": fish_id})
+    gid_vera = r["guests"][-1]["id"]
+    check(s == 200 and r["guests"][-1]["company"] == other, f"no convite escolhe-se a empresa ({other})")
+    check(u.call("POST", "/api/guests", {"meal_date": later, "guest_name": "X Y", "company": "Outra", "dish_id": fish_id})[0] == 400,
+          "empresa fora da lista é recusada")
+    s, dlv = k.call("GET", f"/api/admin/day/{later}")
+    vera = next(o for o in dlv["orders"] if o["is_guest"] and o["guest_name"] == "Vera Parceira")
+    check(vera["company"] == other and vera["user_id"] == ana_id and "(convidado de " in vera["user_name"],
+          "a cozinha vê o convidado na empresa escolhida, e continua associado à conta de quem convidou")
+    s, ml = a.call("GET", f"/api/sys/meals?de={later}&ate={later}&empresa={other.replace(' ', '%20')}")
+    check(any(r["user_name"].startswith("Vera Parceira") for r in ml["rows"]), "nas Listas de refeições, o filtro por empresa inclui o convidado")
+    s, r = u.call("PUT", f"/api/guests/{gid_vera}", {"company": ana["company"]})
+    check(s == 200 and next(g for g in r["guests"] if g["id"] == gid_vera)["company"] == ana["company"], "muda a empresa do convidado")
+    u.call("DELETE", f"/api/guests/{gid_vera}")
     s, r = u.call("POST", "/api/guests", {"meal_date": later, "guest_name": "Rita Cliente", "dish_id": red_id})
     gid_rita = r["guests"][-1]["id"]
     check(s == 200 and r["guests"][-1]["label"] == "Carne vermelha", "segundo convidado (carne vermelha)")
