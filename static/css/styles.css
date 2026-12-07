@@ -347,7 +347,8 @@ table.data td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertica
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; cursor: pointer; }
 .check input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--ink); flex: none; }
 .check.small { min-height: 32px; font-size: .88rem; font-weight: 500; display: inline-flex; margin-right: 14px; }
-.filters { display: grid; gap: 0 12px; grid-template-columns: 1fr 1fr; margin-top: 10px; }
+.filters { display: grid; gap: 0 12px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin-top: 10px; }
+.filters .input { min-width: 0; width: 100%; }
 .filters .btn { grid-column: 1 / -1; }
 .printer-grid { grid-template-columns: 1fr; }
 .printer-ico { font-size: 2.2rem; margin-bottom: 6px; }
@@ -442,3 +443,16 @@ a.who { color: inherit; text-decoration: none; }
 .guest-ctrl { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; justify-content: flex-end; }
 .guest-ctrl .input-sm { max-width: none; flex: 1 1 150px; }
 .guest-ctrl .input-sm[data-gcomp] { flex: 0 1 150px; }
+
+/* telemóvel na vertical: cada lista ocupa a largura toda (os textos deixam de ficar cortados) */
+@media (max-width: 600px) {
+  .guest-ctrl { flex-direction: column; align-items: stretch; }
+  .guest-ctrl .input-sm, .guest-ctrl .input-sm[data-gcomp] { flex: 1 1 auto; width: 100%; max-width: none;
+    font-size: .95rem; padding-right: 34px; text-overflow: ellipsis; }
+  .guest-ctrl .btn { align-self: flex-end; }
+  .invite-form { grid-template-columns: 1fr; }
+  .invite-form select, .invite-form input { width: 100%; min-width: 0; }
+}
+@media (max-width: 420px) {
+  .filters .input { padding-left: 10px; padding-right: 8px; font-size: .95rem; }
+}
