@@ -49,7 +49,7 @@ async def lifespan(_app: FastAPI):
     task.cancel()
 
 
-app = FastAPI(title="SHOWREEL REFEITORIO", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title=config.APP_NAME, version=config.APP_VERSION, lifespan=lifespan, docs_url=None, redoc_url=None)
 
 
 @app.middleware("http")
@@ -210,7 +210,7 @@ def get_session(request: Request):
     data = _session(request)
     today = timeutil.today()
     base = {"deadline_hour": config.ORDER_DEADLINE_HOUR, "deadline_label": config.ORDER_DEADLINE_LABEL,
-            "print_label": config.AUTO_PRINT_LABEL,
+            "print_label": config.AUTO_PRINT_LABEL, "version": config.APP_VERSION,
             "deadline_weekdays": config.DEADLINE_WEEKDAYS_ONLY, "companies": list(config.COMPANIES),
             "categories": [{"key": c, "label": CATEGORY_LABELS[c], "max": CATEGORY_LIMITS[c]} for c in CATEGORIES],
             "today": today.isoformat(), "next_meal_day": timeutil.next_meal_day(today).isoformat(),
@@ -747,6 +747,7 @@ def admin_status(_: bool = Depends(require_admin)):
         "auto_print_list": orderlist.auto_print_enabled(),
         "print_label": config.AUTO_PRINT_LABEL,
         "printers": len(printers.list_saved()),
+        "version": config.APP_VERSION,
         "server_time": timeutil.iso_now(),
     }
 
@@ -1211,7 +1212,7 @@ def favicon():
 
 @app.get("/healthz", include_in_schema=False)
 def health():
-    return {"ok": True, "time": timeutil.iso_now()}
+    return {"ok": True, "version": config.APP_VERSION, "time": timeutil.iso_now()}
 
 
 app.mount("/static", StaticFiles(directory=config.STATIC_DIR), name="static")

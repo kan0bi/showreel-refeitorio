@@ -187,6 +187,20 @@
     state.session = await api("GET", "/api/session");
     state.session.clockOffset = Date.parse(state.session.server_time) - Date.now();
     renderTopbar();
+    showVersion(state.session.version);
+  }
+
+  // Versão da app (rodapé, «O meu perfil», definições da cozinha) e aviso quando a app foi atualizada
+  function showVersion(version) {
+    if (!version) return;
+    const el = document.getElementById("app-version");
+    if (el) el.textContent = `v${version}`;
+    let seen = null;
+    try { seen = localStorage.getItem("refeitorio-versao"); localStorage.setItem("refeitorio-versao", version); } catch (e) { /* sem armazenamento */ }
+    if (seen && seen !== version && !state.versionToast) {
+      state.versionToast = true;
+      setTimeout(() => toast(`A app foi atualizada para a versão ${version}.`, "ok"), 600);
+    }
   }
 
   // ------------------------------------------------------------------ router
@@ -951,6 +965,7 @@
         <li><div class="grow"><div class="title">Envio de email (SMTP)</div><div class="sub">${d.smtp_configured ? `Servidor ${h(d.smtp_host)}` : "Não configurado — defina SMTP_HOST e KITCHEN_EMAIL no ficheiro .env"}</div></div>
           <span class="badge ${d.smtp_configured ? "badge-open" : "badge-closed"}">${d.smtp_configured ? "ativo" : "inativo"}</span></li>
         <li><div class="grow"><div class="title">Email da cozinha</div><div class="sub">${h(d.kitchen_email || "—")}</div></div></li>
+        <li><div class="grow"><div class="title">Versão da app</div><div class="sub">Versão instalada no servidor</div></div><b>v${h(d.version || "")}</b></li>
         <li><div class="grow"><div class="title">Hora limite dos pedidos</div><div class="sub">${h(d.deadline_label)} do dia útil anterior (${h(d.timezone)}) — ex.: almoço de segunda → sexta às ${h(d.deadline_label)}</div></div></li>
         <li><div class="grow"><div class="title">Impressão automática da lista de pedidos</div><div class="sub">${d.auto_print_list
           ? (d.printers ? `Às ${h(d.print_label)} a lista do dia que fechou às ${h(d.deadline_label)} sai na impressora da rede predefinida.` : "Ligada, mas ainda não há impressora da rede configurada (Administração → Impressora).")
@@ -1766,7 +1781,7 @@
     // botão no rodapé
     const slot = document.getElementById("install-slot");
     if (slot) {
-      slot.innerHTML = deferredPrompt && !isStandalone() ? `<button class="btn btn-accent btn-sm" id="install-btn">📲 Instalar app</button>` : "";
+      slot.innerHTML = deferredPrompt && !isStandalone() ? ` · <button class="btn btn-accent btn-sm" id="install-btn">📲 Instalar app</button>` : "";
       const b = document.getElementById("install-btn");
       if (b) b.onclick = installNow;
     }
@@ -1776,7 +1791,7 @@
     const always = card.dataset.always === "1";
     if (isStandalone() || justInstalled) {
       card.innerHTML = always ? `<section class="card install-card"><div class="eyebrow">📲 App</div>
-        <p style="margin:0">✅ A app está instalada neste aparelho.</p></section>` : "";
+        <p style="margin:0">✅ A app está instalada neste aparelho.</p>${versionLine()}</section>` : "";
       return;
     }
     if (!always && dismissed()) { card.innerHTML = ""; return; }
@@ -1793,12 +1808,17 @@
         ${!secure ? `<div class="notice notice-warn" style="margin-top:10px"><span class="ico">🔒</span><div>A instalação só fica disponível quando a app é aberta pelo endereço seguro (<b>https://</b>). Peça o endereço à Administração.</div></div>`
           : deferredPrompt ? `<button class="btn btn-accent btn-block" id="install-now" style="margin-top:12px">📲 Instalar agora</button>`
           : `<ol class="install-steps">${info.steps.map((x) => `<li>${x}</li>`).join("")}</ol>`}
-        ${always ? "" : `<button class="btn-link small" id="install-dismiss" type="button">Agora não</button>`}
+        ${always ? versionLine() : `<button class="btn-link small" id="install-dismiss" type="button">Agora não</button>`}
       </section>`;
     const now = document.getElementById("install-now");
     if (now) now.onclick = installNow;
     const dis = document.getElementById("install-dismiss");
     if (dis) dis.onclick = () => { setDismissed(); card.innerHTML = ""; toast("Pode instalar mais tarde em «O meu perfil».", "ok"); };
+  }
+
+  function versionLine() {
+    const v = state.session && state.session.version;
+    return v ? `<p class="small muted" style="margin:8px 0 0">Versão da app: <b>v${h(v)}</b></p>` : "";
   }
 
   async function installNow() {

@@ -327,8 +327,10 @@ echo "30 2 * * * root /usr/local/bin/refeitorio-backup >/dev/null 2>&1" >/etc/cr
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo
 echo "${C_G}  ════════════════════════════════════════════════════════════"
-echo "   SHOWREEL REFEITORIO instalado com sucesso!"
+APP_VERSION="$(sed -nE 's/^__version__ = "([^"]+)".*/\1/p' "$INSTALL_DIR/server/version.py" 2>/dev/null)"
+echo "   Grupo Nova Imagem Refeitório instalado com sucesso!"
 echo "  ════════════════════════════════════════════════════════════${C_0}"
+echo "   Versão instalada:     v${APP_VERSION:-?}"
 echo "   Abrir no browser:     http://${IP:-IP-DO-SERVIDOR}:$APP_PORT"
 echo "   Cozinha:              $(grep -E '^ADMIN_USER=' "$ENV_FILE" | cut -d= -f2 | tr -d "'")${SHOW_ADMIN_PASS:+  /  $SHOW_ADMIN_PASS}"
 INITIAL_FILE="$INSTALL_DIR/data/credenciais-iniciais.txt"

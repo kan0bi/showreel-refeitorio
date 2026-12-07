@@ -29,6 +29,7 @@ def _int(name: str, default: int) -> int:
 
 
 APP_NAME = "Grupo Nova Imagem Refeitório"
+from .version import __version__ as APP_VERSION  # noqa: E402
 
 # Pastas de dados (montadas como volume no Docker)
 DATA_DIR = Path(_env("DATA_DIR", str(BASE_DIR / "data"))).resolve()

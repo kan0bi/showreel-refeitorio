@@ -377,6 +377,9 @@ def main():
           "feriados móveis calculados (Sexta-feira Santa, Corpo de Deus)")
     check(not timeutil.orders_open(_d(2030, 12, 25)), "nunca se pode pedir para um feriado")
     check(Client(base).call("GET", "/api/session")[1]["deadline_label"] == "15h00", "a app mostra o prazo das 15h00")
+    from server.version import __version__
+    check(Client(base).call("GET", "/api/session")[1]["version"] == __version__
+          and Client(base).call("GET", "/healthz")[1]["version"] == __version__, f"a app indica a versão instalada (v{__version__})")
     first_order_mail = next(m for m in RECEIVED if any((p.get_filename() or "").startswith("pedido-") for p in m.walk()))
     check("Empresa: Light Film" in first_order_mail.get_payload()[0].get_payload(decode=True).decode("utf-8"), "email do pedido indica a empresa")
     s, ol = k.call("GET", f"/api/admin/orders-list/{today.isoformat()}")
