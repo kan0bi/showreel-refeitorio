@@ -113,6 +113,10 @@ def main():
     check("kind" in {r[1] for r in conn.execute("PRAGMA table_info(dishes)")}
           and "dish_kind" in {r[1] for r in conn.execute("PRAGMA table_info(orders)")},
           "separadores de carne vermelha/branca acrescentados (pratos e reservas)")
+    check("can_invite" in cols and conn.execute("SELECT COUNT(*) FROM users WHERE can_invite = 0").fetchone()[0] == 3,
+          "convites: coluna acrescentada e desligada por omissão em todas as contas")
+    check(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'guest_orders'").fetchone() is not None,
+          "tabela dos convidados criada")
     check(conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'user_avatars'").fetchone() is not None,
           "tabela das fotografias de perfil criada")
     conn.close()

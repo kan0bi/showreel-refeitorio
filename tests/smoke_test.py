@@ -469,6 +469,60 @@ def main():
           and orderlist.auto_print(today.isoformat()) == "", "a Administração pode desligar a impressão automática")
     a.call("PUT", "/api/sys/printers/settings", {"auto_print_list": True})
 
+    print("Convites: almoço para convidados (permissão dada pela Administração, conta a conta)")
+    ana_id = u.call("GET", "/api/session")[1]["user"]["id"]
+    lm = u.call("GET", "/api/me/overview")[1]
+    lmenu = next(x for x in lm["upcoming"] if x["meal_date"] == later)["menu"]
+    fish_id, red_id = lmenu["dishes"]["peixe"][0]["id"], lmenu["dishes"]["carne"][0]["id"]
+    check(u.call("GET", "/api/session")[1]["user"]["can_invite"] == 0, "por omissão as contas não têm convites")
+    s, r = u.call("POST", "/api/guests", {"meal_date": later, "guest_name": "Carlos Visita", "dish_id": fish_id})
+    check(s == 403 and "Administração" in r["detail"], "sem permissão, não se pode convidar")
+    ana = next(x for x in a.call("GET", "/api/sys/users")[1]["users"] if x["id"] == ana_id)
+    s, r = a.call("PUT", f"/api/sys/users/{ana_id}", {"name": ana["name"], "email": ana["email"], "role": "user",
+                                                    "active": True, "company": ana["company"], "can_invite": True})
+    check(s == 200 and u.call("GET", "/api/session")[1]["user"]["can_invite"] == 1, "a Administração ativa os convites nesta conta")
+    s, r = u.call("POST", "/api/guests", {"meal_date": later, "guest_name": "Carlos Visita", "dish_id": fish_id})
+    check(s == 200 and len(r["guests"]) == 1, "o utilizador convida uma pessoa para almoçar")
+    s, r = u.call("POST", "/api/guests", {"meal_date": later, "guest_name": "Rita Cliente", "dish_id": red_id})
+    gid_rita = r["guests"][-1]["id"]
+    check(s == 200 and r["guests"][-1]["label"] == "Carne vermelha", "segundo convidado (carne vermelha)")
+    check(u.call("POST", "/api/guests", {"meal_date": later, "guest_name": " ", "dish_id": fish_id})[0] == 400, "convidado sem nome é recusado")
+    check(u.call("POST", "/api/guests", {"meal_date": later, "guest_name": "X Y", "dish_id": 999999})[0] == 400, "prato inválido é recusado")
+    check(u.call("PUT", f"/api/guests/{gid_rita}", {"dish_id": fish_id})[1]["guests"][-1]["category"] == "peixe", "muda o prato do convidado")
+    check(Client(base).call("POST", "/api/guests", {"meal_date": later, "guest_name": "A B", "dish_id": fish_id})[0] == 401, "sem sessão não se convida")
+    s, dl = k.call("GET", f"/api/admin/day/{later}")
+    guests_rows = [o for o in dl["orders"] if o["is_guest"]]
+    check(len(guests_rows) == 2 and all("(convidado de " in o["user_name"] for o in guests_rows)
+          and all(o["company"] == ana["company"] for o in guests_rows), "a cozinha vê os convidados (com quem os convidou e a empresa)")
+    s, lst = k.call("GET", f"/api/admin/orders-list/{later}")
+    check(lst["totals"]["total"] == dl["reserved_totals"]["total"] and lst["totals"]["peixe"] >= 2, "os convidados contam nos totais da lista de pedidos")
+    s, html = k.call("GET", f"/cozinha/lista-pedidos?data={later}")
+    check(b"Carlos Visita" in html, "os convidados aparecem na lista impressa")
+    s, ml = a.call("GET", f"/api/sys/meals?de={later}&ate={later}&utilizador={ana_id}")
+    check(s == 200 and sum(1 for r in ml["rows"] if r["is_guest"]) == 2, "nas Listas de refeições, os convidados ficam registados na conta de quem convidou")
+    s, ov = u.call("GET", "/api/me/overview")
+    check(len(next(x for x in ov["upcoming"] if x["meal_date"] == later)["my_guests"]) == 2, "o utilizador vê os seus convidados na ementa")
+    s, gv = u.call("GET", "/api/me/guests")
+    check(s == 200 and gv["total"] == 2, "separador «Convites» com os convites da conta")
+    # convidados de hoje (inseridos diretamente, o prazo de hoje já passou): confirmados no check-in de quem convidou
+    with db.session() as conn:
+        dtoday = db.menu_with_dishes(conn, today.isoformat())["dishes"]["vegan"][0]
+        conn.execute("INSERT INTO guest_orders (host_user_id, meal_date, guest_name, dish_id, category, dish_name, created_at, updated_at) "
+                     "VALUES (?,?,?,?,?,?,?,?)", (ana_id, today.isoformat(), "Paula Hoje", dtoday["id"], "vegan", dtoday["name"],
+                                                  timeutil.iso_now(), timeutil.iso_now()))
+    s, r = u.call("POST", "/api/checkin")
+    check(s == 200 and r["guests"] == 1, "no check-in, os convidados de hoje ficam confirmados com quem convidou")
+    s, d = k.call("GET", f"/api/admin/day/{today.isoformat()}")
+    check(any(o["is_guest"] and o["confirmed_at"] for o in d["orders"]), "a cozinha vê o convidado confirmado")
+    check(u.call("DELETE", f"/api/guests/{gid_rita}")[0] == 200 and len(u.call("GET", "/api/me/guests")[1]["upcoming"][-1]["guests"]) >= 0,
+          "o utilizador anula um convite")
+    s, r = a.call("PUT", f"/api/sys/users/{ana_id}", {"name": ana["name"], "email": ana["email"], "role": "user",
+                                                    "active": True, "company": ana["company"], "can_invite": False})
+    check(u.call("POST", "/api/guests", {"meal_date": later, "guest_name": "Novo", "dish_id": fish_id})[0] == 403
+          and k.call("GET", f"/api/admin/day/{later}")[1]["reserved_totals"]["total"] == dl["reserved_totals"]["total"] - 1,
+          "desativar os convites impede novos convites, mas os já feitos mantêm-se para a cozinha")
+    check(k.call("DELETE", f"/api/admin/menus/{later}")[0] == 409, "não se apaga uma ementa com convidados/reservas")
+
     print("Feriados acrescentados pela Administração")
     extra = timeutil.next_meal_day(_d.fromisoformat(later))
     check(k.call("PUT", f"/api/admin/menus/{extra.isoformat()}", menu)[0] == 200, "dia útil normal aceita ementa")

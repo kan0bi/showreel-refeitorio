@@ -217,8 +217,9 @@
       return renderAuth(path === "/registo" ? "register" : "login");
     }
     // Refeições e perfil: colaboradores e também contas de Administração
-    if (path === "/almoco" || path === "/perfil") {
+    if (path === "/almoco" || path === "/perfil" || path === "/convites") {
       if (!canOrder()) return go(role === "sysadmin" ? "#/admin" : "#/entrar");
+      if (path === "/convites") return renderInvites();
       return path === "/perfil" ? renderProfile() : renderUserHome();
     }
     const kitchenOk = role === "admin" || role === "sysadmin";
@@ -379,10 +380,27 @@
     state.timers.push(setInterval(() => { if (!state.busy && document.visibilityState === "visible") renderUserHome(true); }, 60000));
   }
 
+  // Separadores da área pessoal (o separador «Convites» só aparece se a Administração o ativar nesta conta)
+  function userNav(active) {
+    const s = state.session;
+    const invites = !!(s.user && s.user.can_invite);
+    const tabs = [];
+    if (s.role === "sysadmin") tabs.push(["#/admin/listas", "🛡️ Voltar à Administração", ""]);
+    tabs.push([s.role === "sysadmin" ? "#/almoco" : "#/", s.role === "sysadmin" ? "🍽️ O meu almoço" : "🍽️ Ementas e reservas", "almoco"]);
+    if (invites) tabs.push(["#/convites", "👥 Convites", "convites"]);
+    tabs.push(["#/perfil", "🙂 O meu perfil", "perfil"]);
+    if (s.role !== "sysadmin" && !invites) return "";
+    return `<nav class="nav-tabs">${tabs.map(([href, label, key]) => `<a href="${href}" class="${key === active ? "active" : ""}">${label}</a>`).join("")}</nav>`;
+  }
+
   function drawUserHome() {
     const ov = state.overview;
     const firstName = h(ov.user.name.split(" ")[0]);
     const t = ov.today_order;
+    const tg = ov.today_guests || [];
+    const guestsToday = tg.length ? `
+      <div class="guest-today"><div class="eyebrow">👥 Os seus convidados hoje</div>
+        <ul>${tg.map((g) => `<li><b>${h(g.guest_name)}</b> · ${h(g.label)}: ${h(g.dish_name)} ${g.confirmed_at ? `<span class="tick">✓</span>` : ""}</li>`).join("")}</ul></div>` : "";
 
     let todayInner;
     if (t && t.confirmed_at) {
@@ -394,6 +412,11 @@
         <div class="my-dish"><span class="cat-label c-${t.category}">${catLabel(t.category, t.kind)}</span><div class="name">${h(t.dish_name)}</div></div>
         <button class="btn btn-hero btn-block" id="checkin"><span class="ico">🍽️</span> CONFIRMAR O MEU ALMOÇO</button>
         <p class="small muted center" style="margin:10px 0 0">Carregue quando estiver no refeitório para confirmar a sua presença.</p>`;
+    } else if (tg.length && tg.some((g) => !g.confirmed_at)) {
+      todayInner = `<p class="muted" style="margin-top:10px">Não tem reserva própria para hoje.</p>
+        <button class="btn btn-hero btn-block" id="checkin"><span class="ico">👥</span> CONFIRMAR ALMOÇO DOS CONVIDADOS</button>`;
+    } else if (tg.length) {
+      todayInner = `<div class="confirmed-big">✅ Almoço dos convidados confirmado</div>`;
     } else if (ov.today_meal_day === false) {
       todayInner = `<p class="muted" style="margin-top:10px">🗓️ ${h(ov.today_no_meal)}</p>
         <p class="small muted">Há almoços de segunda a sexta-feira, exceto feriados.</p>`;
@@ -408,8 +431,7 @@
         <div>A ementa do próximo dia com almoço (${h(ov.tomorrow_long)}) ainda não foi publicada pela cozinha. Volte mais tarde.</div></div></div>`;
 
     setTimeout(refreshInstallUI, 0);
-    const adminNav = state.session.role === "sysadmin"
-      ? `<nav class="nav-tabs"><a href="#/admin/listas">🛡️ Voltar à Administração</a><a href="#/almoco" class="active">🍽️ O meu almoço</a><a href="#/perfil">🙂 O meu perfil</a></nav>` : "";
+    const adminNav = userNav("almoco");
     $app.innerHTML = `${adminNav}
       <div class="user-layout">
         <aside class="side">
@@ -417,6 +439,7 @@
             <div class="eyebrow" style="display:flex;align-items:center;gap:8px">${avatarHtml(ov.user, "sm")} Hoje · Olá, ${firstName}${ov.user.company ? ` · ${h(ov.user.company)}` : ""}</div>
             <h2>${h(cap(ov.today_long))}</h2>
             ${todayInner}
+            ${guestsToday}
           </section>
           <a class="kitchen-link" href="#/perfil" style="margin-top:12px">🙂 O meu perfil · fotografia e emoji</a>
         </aside>
@@ -497,6 +520,11 @@
         A sua reserva: <b>${catLabel(mine.category, mine.kind)} — ${h(mine.dish_name)}</b><br>
         <span class="small">Registada em ${dateTimeOf(mine.updated_at)} · <a href="/api/me/orders/${u.meal_date}/pdf" target="_blank" rel="noopener">ver comprovativo PDF</a></span>
       </div></div>`;
+    }
+    if (u.my_guests && u.my_guests.length) {
+      status += `<div class="notice notice-info" style="margin-top:12px"><span class="ico">👥</span><div>
+        ${u.my_guests.length} convidado${u.my_guests.length > 1 ? "s" : ""}: ${u.my_guests.map((g) => `<b>${h(g.guest_name)}</b> (${h(g.dish_name)})`).join(", ")}
+        ${state.session.user.can_invite ? ` · <a href="#/convites">gerir convites</a>` : ""}</div></div>`;
     }
     if (!u.open) {
       status += `<div class="notice notice-danger" style="margin-top:12px"><span class="ico">⛔</span><div>${h(u.closed_message)}</div></div>`;
@@ -915,8 +943,8 @@
                 <td><span class="cat-label c-${o.category}">${catLabel(o.category, o.kind)}</span></td>
                 <td>${h(o.dish_name)}</td>
                 <td class="small">${dateTimeOf(o.updated_at)}</td>
-                <td><span class="badge ${st[0]}" title="${h(o.email_error)}">${st[1]}</span>
-                  <button class="btn btn-light btn-sm" data-resend="${o.id}" style="margin-top:4px">Reenviar</button></td>
+                <td>${o.is_guest ? `<span class="badge badge-muted">👥 convidado</span>` : `<span class="badge ${st[0]}" title="${h(o.email_error)}">${st[1]}</span>
+                  <button class="btn btn-light btn-sm" data-resend="${o.id}" style="margin-top:4px">Reenviar</button>`}</td>
                 <td>${o.confirmed_at ? `<span class="tick">✓ ${timeOf(o.confirmed_at)}</span>` : `<span class="wait">—</span>`}</td>
               </tr>`;
             }).join("") : `<tr><td colspan="7" class="empty">Não há reservas para este dia.</td></tr>`}</tbody>
@@ -1279,6 +1307,8 @@
           <label class="field"><span>${editing ? "Nova palavra-passe (deixe vazio para manter)" : "Palavra-passe"}</span>
             <input class="input" name="password" type="text" autocomplete="new-password" minlength="6" placeholder="Mínimo 6 caracteres"></label>
           <label class="check"><input type="checkbox" name="active" ${u.active ? "checked" : ""}> Conta ativa (pode entrar na app)</label>
+          <label class="check" id="a-invite-row"><input type="checkbox" name="can_invite" ${u.can_invite ? "checked" : ""}>
+            <span>👥 Pode fazer convites<small class="muted" style="display:block;font-weight:400">Mostra o separador «Convites»: pede almoço para convidados, que fica registado nesta conta.</small></span></label>
           <div class="actions ${editing ? "" : "single"}">
             <button class="btn btn-accent" type="submit">${editing ? "💾 Guardar alterações" : "➕ Criar conta"}</button>
             ${editing ? `<button class="btn btn-light" type="button" id="a-cancel">Cancelar</button>` : ""}
@@ -1290,10 +1320,15 @@
           (em «O meu almoço», ou entrando no ecrã inicial com as mesmas credenciais).</p>`;
       const form = document.getElementById("a-form");
       if (editing) document.getElementById("a-cancel").onclick = () => editor(null);
+      // as contas da cozinha não pedem refeições, por isso não têm convites
+      const syncInvite = () => { document.getElementById("a-invite-row").style.display = form.role.value === "kitchen" ? "none" : ""; };
+      form.role.addEventListener("change", syncInvite);
+      syncInvite();
       form.onsubmit = async (ev) => {
         ev.preventDefault();
         const fd = Object.fromEntries(new FormData(form).entries());
-        const body = { name: fd.name, email: fd.email, role: fd.role, active: !!fd.active, password: fd.password || null, company: fd.company || "" };
+        const body = { name: fd.name, email: fd.email, role: fd.role, active: !!fd.active, password: fd.password || null, company: fd.company || "",
+          can_invite: !!fd.can_invite };
         const btn = form.querySelector("button[type=submit]");
         setBusy(btn, true);
         try {
@@ -1316,8 +1351,9 @@
       el.innerHTML = users.length ? `<p class="small muted">${users.length} conta(s)</p><ul class="list">${users.map((u) => `
         <li>${avatarHtml(u, "sm")}<div class="grow"><div class="title">${h(u.name)} <span class="badge ${u.role === "user" ? "badge-open" : "badge-muted"}">${u.role === "sysadmin" ? "🛡️ " : ""}${h(u.role_label)}</span>
           ${u.active ? "" : `<span class="badge badge-closed">desativada</span>`}
-          ${u.email_verified ? "" : `<span class="badge badge-closed">📧 email por confirmar</span>`}</div>
-          <div class="sub">${u.company ? `<b>${h(u.company)}</b> · ` : ""}${h(u.email)} · ${u.orders} pedido(s)</div></div>
+          ${u.email_verified ? "" : `<span class="badge badge-closed">📧 email por confirmar</span>`}
+          ${u.can_invite ? `<span class="badge badge-open">👥 convites</span>` : ""}</div>
+          <div class="sub">${u.company ? `<b>${h(u.company)}</b> · ` : ""}${h(u.email)} · ${u.orders} pedido(s)${u.guests ? ` · ${u.guests} convidado(s)` : ""}</div></div>
           ${u.email_verified ? "" : `<button class="btn btn-outline btn-sm" data-resend="${u.id}">Reenviar confirmação</button>`}
           <button class="btn btn-light btn-sm" data-edit="${u.id}">Editar</button>
           ${u.id === state.session.user.id ? "" : `<button class="btn btn-danger btn-sm" data-del="${u.id}">Remover</button>`}</li>`).join("")}</ul>`
@@ -1594,6 +1630,86 @@
   }
 
 
+
+  // ------------------------------------------------------------------ convites (almoço para convidados)
+  async function renderInvites() {
+    await loadSession();
+    if (!canOrder()) return go("#/");
+    if (!state.session.user.can_invite) {
+      $app.innerHTML = `${userNav("convites")}<div class="card empty"><div class="big">👥</div>
+        <p>Os convites não estão ativos na sua conta.<br>Peça à Administração para os ativar.</p></div>`;
+      return;
+    }
+    $app.innerHTML = `${userNav("convites")}<div id="inv-body"><div class="loading"><div class="spinner"></div></div></div>`;
+    let d;
+    try { d = await api("GET", "/api/me/guests"); } catch (e) { return; }
+    const dishOptions = (menu, selected) => CATS.filter((c) => (menu.dishes[c] || []).length).map((c) =>
+      menu.dishes[c].map((x) => `<option value="${x.id}" ${x.id === selected ? "selected" : ""}>${h(catLabel(c, x.kind))} — ${h(x.name)}</option>`).join("")).join("");
+    const dayCard = (u) => `
+      <section class="card invite-day">
+        <div class="row"><div><div class="eyebrow">${u.open ? `Aberto até ${h(u.deadline_label)}` : "Prazo encerrado"}</div>
+          <h2 style="margin:0">${h(cap(u.long_date))}</h2></div><div class="spacer"></div>
+          <span class="badge ${u.guests.length ? "badge-open" : "badge-muted"}">👥 ${u.guests.length} convidado${u.guests.length === 1 ? "" : "s"}</span></div>
+        ${u.guests.length ? `<ul class="list" style="margin-top:10px">${u.guests.map((g) => `
+          <li><span class="dot ${g.category}"></span><div class="grow"><div class="title">${h(g.guest_name)}</div>
+            <div class="sub">${h(g.label)} · ${h(g.dish_name)}</div></div>
+            ${u.open ? `<select class="input input-sm" data-gdish="${g.id}" aria-label="Mudar prato">${dishOptions(u.menu, g.dish_id)}</select>
+            <button class="btn btn-danger btn-sm" data-gdel="${g.id}">Anular</button>` : ""}</li>`).join("")}</ul>` : ""}
+        ${u.open ? (u.guests.length >= d.per_day ? `<p class="small muted">Máximo de ${d.per_day} convidados por dia.</p>` : `
+          <form class="invite-form" data-date="${u.meal_date}">
+            <input class="input" name="guest_name" maxlength="80" placeholder="Nome do convidado" required>
+            <select class="input" name="dish_id" required><option value="">Escolha o prato…</option>${dishOptions(u.menu)}</select>
+            <button class="btn btn-accent" type="submit">➕ Convidar</button>
+          </form>`) : `<p class="small muted" style="margin-top:8px">${h(u.closed_message || "")}</p>`}
+      </section>`;
+    const todayIso = todayISO();
+    document.getElementById("inv-body").innerHTML = `
+      <div class="invite-layout">
+        <section>
+          <div class="card"><div class="eyebrow">👥 Convites</div><h1 style="margin:0 0 6px">Almoço para convidados</h1>
+            <p class="small muted" style="margin:0">Reserve almoço para visitas, clientes ou outras pessoas sem conta na app. Os convidados ficam
+              registados na sua conta, contam para a sua empresa e seguem na lista da cozinha. Aplica-se o mesmo prazo: até às ${deadlineText()}.
+              No dia, os convidados ficam confirmados quando confirmar o seu almoço (ou com o botão «Confirmar almoço dos convidados»).</p></div>
+          ${d.upcoming.length ? d.upcoming.map(dayCard).join("") : `<div class="card empty"><div class="big">📋</div><p>Ainda não há ementas publicadas para os próximos dias.</p></div>`}
+        </section>
+        <section class="card">
+          <div class="eyebrow">Registo da sua conta</div>
+          <h2 style="margin:0 0 4px">Todos os convites</h2>
+          <p class="small muted">${d.total} convidado(s) no total.</p>
+          ${d.history.length ? `<ul class="list">${d.history.map((x) => `
+            <li><span class="dot ${x.category}"></span><div class="grow"><div class="title">${h(x.guest_name)}</div>
+              <div class="sub">${h(shortDate(x.meal_date))} · ${h(x.label)}: ${h(x.dish_name)}</div></div>
+              ${x.confirmed_at ? `<span class="tick">✓ ${timeOf(x.confirmed_at)}</span>`
+                : x.meal_date > todayIso ? `<span class="badge badge-open">marcado</span>` : `<span class="wait">—</span>`}</li>`).join("")}</ul>`
+            : `<div class="empty"><div class="big">🗂️</div><p>Ainda não convidou ninguém.</p></div>`}
+        </section>
+      </div>`;
+    const root = document.getElementById("inv-body");
+    root.querySelectorAll(".invite-form").forEach((f) => {
+      f.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const btn = f.querySelector("button");
+        setBusy(btn, true);
+        try {
+          const r = await api("POST", "/api/guests", { meal_date: f.dataset.date, guest_name: f.guest_name.value, dish_id: Number(f.dish_id.value) });
+          toast(r.message, "ok"); renderInvites();
+        } catch (e) { toast(e.message, "err"); setBusy(btn, false); }
+      };
+    });
+    root.querySelectorAll("[data-gdel]").forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm("Anular este convite?")) return;
+        try { const r = await api("DELETE", `/api/guests/${b.dataset.gdel}`); toast(r.message, "ok"); renderInvites(); } catch (e) { toast(e.message, "err"); }
+      };
+    });
+    root.querySelectorAll("[data-gdish]").forEach((sel) => {
+      sel.onchange = async () => {
+        try { const r = await api("PUT", `/api/guests/${sel.dataset.gdish}`, { dish_id: Number(sel.value) }); toast(r.message, "ok"); renderInvites(); }
+        catch (e) { toast(e.message, "err"); renderInvites(); }
+      };
+    });
+  }
+
   // ------------------------------------------------------------------ perfil (fotografia e emoji)
   function resizeImage(file, size = 256) {
     return new Promise((resolve, reject) => {
@@ -1619,9 +1735,7 @@
     await loadSession();
     if (!canOrder()) return go("#/");
     const u = state.session.user;
-    const back = state.session.role === "sysadmin"
-      ? `<nav class="nav-tabs"><a href="#/admin/listas">🛡️ Voltar à Administração</a><a href="#/almoco">🍽️ O meu almoço</a><a href="#/perfil" class="active">🙂 O meu perfil</a></nav>`
-      : `<a class="kitchen-link" href="#/" style="margin:0 0 12px">← Voltar às ementas</a>`;
+    const back = userNav("perfil") || `<a class="kitchen-link" href="#/" style="margin:0 0 12px">← Voltar às ementas</a>`;
     $app.innerHTML = `${back}
       <div class="auth-wrap" style="max-width:620px">
         <section class="card">

@@ -15,6 +15,10 @@ Primeira versão estável.
 - **Ementa:** Carne vermelha, Carne branca, Peixe, Vegan e Dieta; caixas de totais com uma cor para cada.
 - **Contas:** colaboradores; cozinha e Administração com confirmação por email. A Administração também
   pede refeições e entra na área da Cozinha com as mesmas credenciais.
+- **Convites:** a Administração ativa, conta a conta, o separador «Convites», onde o utilizador pede almoço
+  para convidados (visitas, clientes…). Os convidados ficam registados na conta de quem convidou, contam
+  para a sua empresa, aparecem na lista da cozinha, nos totais, nos PDFs e nas Listas de refeições, e ficam
+  confirmados quando quem convidou confirma o almoço.
 - **Perfil:** fotografia ou emoji.
 - **Instalar a app:** Android, iPhone/iPad e Windows (PWA), com ícone do Grupo Nova Imagem.
 - **Imagem:** logótipo do Grupo Nova Imagem na app, nos impressos (A4, PDF, talão de 80 mm) e nos emails.

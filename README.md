@@ -68,6 +68,13 @@ e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só
 refeições** com as mesmas credenciais — no separador **«🍽️ O meu almoço»** da Administração, ou entrando diretamente no ecrã
 inicial (Entrar) com o email e a palavra-passe. As credenciais iniciais (`administrador`) não fazem pedidos.
 
+**Convites (almoço para convidados):** em *Administração → Contas*, a opção **«👥 Pode fazer convites»** ativa,
+conta a conta, o separador **«Convites»**. Aí o utilizador reserva almoço para convidados (nome + prato, até 10 por dia,
+com o mesmo prazo das 15h00). Os convidados ficam registados na conta de quem convidou (com histórico), contam para a
+empresa dessa pessoa e entram na lista da cozinha, nos totais, nos PDFs, no email das 15h00, na impressão das 15h30 e nas
+Listas de refeições (como «Nome (convidado de …)»). No dia, ficam confirmados quando quem convidou confirma o almoço.
+Desativar a opção impede novos convites; os que já estavam feitos mantêm-se.
+
 **Contas da cozinha confirmadas por email:** ao criar uma conta do tipo «Cozinha» em *Administração → Contas*, a pessoa recebe
 um email com um link (válido 48 h). Até o abrir, não consegue entrar; no ecrã «Acesso da cozinha» pode pedir um novo email.
 As contas da cozinha que já existiam antes desta versão continuam a funcionar sem mudanças.

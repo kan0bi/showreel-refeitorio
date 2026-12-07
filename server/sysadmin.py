@@ -32,6 +32,7 @@ class UserIn(BaseModel):
     password: str | None = None
     active: bool = True
     company: str = ""
+    can_invite: bool = False   # pode pedir almoço para convidados (separador «Convites»)
 
 
 def _clean_user(body: UserIn, creating: bool) -> tuple[str, str]:
@@ -58,6 +59,7 @@ def _clean_user(body: UserIn, creating: bool) -> tuple[str, str]:
 def list_users(role: str = "", _: bool = Depends(require_sysadmin)):
     sql = """SELECT u.id, u.name, u.email, u.role, u.active, u.created_at, u.email_verified, u.company,
                     u.avatar_emoji AS emoji, (SELECT a.updated_at FROM user_avatars a WHERE a.user_id = u.id) AS avatar_at,
+                    u.can_invite, (SELECT COUNT(*) FROM guest_orders g WHERE g.host_user_id = u.id) AS guests,
                     (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders
                FROM users u"""
     params: tuple = ()
@@ -95,10 +97,11 @@ def create_user(body: UserIn, request: Request, _: bool = Depends(require_sysadm
         if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
             raise HTTPException(409, "Já existe uma conta com este email.")
         user_id = conn.execute(
-            "INSERT INTO users (name, email, password_hash, created_at, role, active, email_verified, company) "
-            "VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO users (name, email, password_hash, created_at, role, active, email_verified, company, "
+            "can_invite) VALUES (?,?,?,?,?,?,?,?,?)",
             (name, email, security.hash_password(body.password or ""), timeutil.iso_now(), body.role,
-             1 if body.active else 0, 0 if body.role in VERIFIED_ROLES else 1, body.company)).lastrowid
+             1 if body.active else 0, 0 if body.role in VERIFIED_ROLES else 1, body.company,
+             1 if body.can_invite and body.role != "kitchen" else 0)).lastrowid
     if body.role in VERIFIED_ROLES:
         result = _send_confirmation(request, user_id)
         kind = "de Administração" if body.role == "sysadmin" else "da cozinha"
@@ -121,8 +124,9 @@ def update_user(user_id: int, body: UserIn, request: Request, _: bool = Depends(
             raise HTTPException(409, "Já existe outra conta com este email.")
         if body.role == "sysadmin" and body.password and len(body.password) < 8:
             raise HTTPException(400, "A palavra-passe de Administração deve ter pelo menos 8 caracteres.")
-        conn.execute("UPDATE users SET name = ?, email = ?, role = ?, active = ?, company = ? WHERE id = ?",
-                     (name, email, body.role, 1 if body.active else 0, body.company, user_id))
+        conn.execute("UPDATE users SET name = ?, email = ?, role = ?, active = ?, company = ?, can_invite = ? WHERE id = ?",
+                     (name, email, body.role, 1 if body.active else 0, body.company,
+                      1 if body.can_invite and body.role != "kitchen" else 0, user_id))
         if body.password:
             conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
                          (security.hash_password(body.password), user_id))
@@ -287,10 +291,10 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         raise HTTPException(400, "A data final tem de ser igual ou posterior à data inicial.")
     if (end - start).days > 366:
         raise HTTPException(400, "Escolha um período de no máximo um ano.")
-    sql = """SELECT o.id, o.meal_date, o.category, o.dish_kind AS kind, o.dish_name, o.created_at, o.updated_at,
-                    o.confirmed_at,
-                    u.id AS user_id, u.name AS user_name, u.email AS user_email, u.company AS company
-               FROM orders o JOIN users u ON u.id = o.user_id
+    # reservas + convidados (os convidados contam para quem os convidou: colaborador e empresa)
+    sql = """SELECT o.id, o.meal_date, o.category, o.kind, o.dish_name, o.created_at, o.updated_at, o.confirmed_at,
+                    o.user_id, o.user_name, o.user_email, o.company, o.is_guest, o.host_name
+               FROM (""" + db.MEALS_SQL + """) o
               WHERE o.meal_date BETWEEN ? AND ?"""
     params: list = [start.isoformat(), end.isoformat()]
     if category in CATEGORIES:
@@ -300,14 +304,14 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         sql += " AND o.user_id = ?"
         params.append(user_id)
     if company in config.COMPANIES:
-        sql += " AND u.company = ?"
+        sql += " AND o.company = ?"
         params.append(company)
     if status == "confirmados":
         sql += " AND o.confirmed_at IS NOT NULL"
     elif status == "por_confirmar":
         sql += " AND o.confirmed_at IS NULL"
     sql += (" ORDER BY o.meal_date, " + CATEGORY_ORDER_SQL.format(col="o.category") + ","
-            " u.name COLLATE NOCASE")
+            " o.user_name COLLATE NOCASE")
     with db.session() as conn:
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
         who = conn.execute("SELECT name FROM users WHERE id = ?", (user_id,)).fetchone() if user_id else None

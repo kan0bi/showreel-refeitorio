@@ -148,6 +148,12 @@ def _seed_demo() -> None:
             (ids[3], day0, "dieta", None),
             (ids[0], day1, "carne", None),
         ]
+        # convites: a Ana pode convidar (ativado pela Administração) e já tem um convidado
+        conn.execute("UPDATE users SET can_invite = 1 WHERE id = ?", (ids[0],))
+        gdid, gname, gkind = dish_ids[(day1, "peixe", 0)]
+        conn.execute("INSERT INTO guest_orders (host_user_id, meal_date, guest_name, dish_id, category, dish_kind, dish_name, "
+                     "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                     (ids[0], day1.isoformat(), "Carlos Visita", gdid, "peixe", gkind, gname, now_iso, now_iso))
         for uid, day, cat, confirmed in demo_orders:
             did, name, kind = dish_ids[(day, cat, 0)]
             conn.execute("INSERT INTO orders (user_id, meal_date, dish_id, category, dish_kind, dish_name, created_at, "

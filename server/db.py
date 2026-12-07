@@ -31,7 +31,7 @@ def dish_label(category: str, kind: str = "") -> str:
 # Ordem das categorias nas consultas SQL (ORDER BY ... )
 CATEGORY_ORDER_SQL = "CASE {col} WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 WHEN 'vegan' THEN 2 WHEN 'dieta' THEN 3 ELSE 9 END"
 # Versão do esquema da base de dados (PRAGMA user_version). Aumentar sempre que houver uma migração nova.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -99,6 +99,44 @@ CREATE TABLE IF NOT EXISTS user_avatars (
     data       BLOB    NOT NULL,
     updated_at TEXT    NOT NULL
 );
+
+-- Convites: almoços para convidados (visitas, clientes…) pedidos por um utilizador e registados na conta dele
+CREATE TABLE IF NOT EXISTS guest_orders (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    meal_date     TEXT    NOT NULL,
+    guest_name    TEXT    NOT NULL,
+    dish_id       INTEGER REFERENCES dishes(id) ON DELETE SET NULL,
+    category      TEXT    NOT NULL,
+    dish_kind     TEXT    NOT NULL DEFAULT '',
+    dish_name     TEXT    NOT NULL,
+    created_at    TEXT    NOT NULL,
+    updated_at    TEXT    NOT NULL,
+    confirmed_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_guest_orders_date ON guest_orders(meal_date);
+CREATE INDEX IF NOT EXISTS idx_guest_orders_host ON guest_orders(host_user_id, meal_date);
+"""
+
+# Todas as refeições de um dia: as reservas dos utilizadores + as dos seus convidados.
+# Os convidados têm id negativo (para não se confundirem com as reservas normais) e o nome
+# «Fulano (convidado de Ana Martins)»; contam para a empresa de quem convidou.
+GUEST_LABEL = "convidado de"
+MEALS_SQL = """
+    SELECT o.id AS id, o.meal_date, o.category, o.dish_kind AS kind, o.dish_name, o.created_at, o.updated_at,
+           o.confirmed_at, o.email_status, o.email_error,
+           u.id AS user_id, u.name AS user_name, u.email AS user_email, u.company AS company,
+           u.avatar_emoji AS emoji, (SELECT a.updated_at FROM user_avatars a WHERE a.user_id = u.id) AS avatar_at,
+           0 AS is_guest, '' AS guest_name, '' AS host_name
+      FROM orders o JOIN users u ON u.id = o.user_id
+    UNION ALL
+    SELECT -g.id AS id, g.meal_date, g.category, g.dish_kind AS kind, g.dish_name, g.created_at, g.updated_at,
+           g.confirmed_at, 'convidado' AS email_status, '' AS email_error,
+           u.id AS user_id, g.guest_name || ' (""" + GUEST_LABEL + """ ' || u.name || ')' AS user_name,
+           u.email AS user_email, u.company AS company,
+           '👤' AS emoji, NULL AS avatar_at,
+           1 AS is_guest, g.guest_name AS guest_name, u.name AS host_name
+      FROM guest_orders g JOIN users u ON u.id = g.host_user_id
 """
 
 # Colunas acrescentadas em versões posteriores (migração automática de bases antigas)
@@ -111,6 +149,7 @@ MIGRATIONS = {
         ("verify_expires", "TEXT NOT NULL DEFAULT ''"),
         ("company", "TEXT NOT NULL DEFAULT ''"),            # Nova Imagem / Showreel / Light Film
         ("avatar_emoji", "TEXT NOT NULL DEFAULT ''"),       # emoji escolhido para o perfil
+        ("can_invite", "INTEGER NOT NULL DEFAULT 0"),       # a Administração deixa pedir almoço para convidados
     ],
     "menus": [
         ("list_sent_at", "TEXT NOT NULL DEFAULT ''"),       # quando a lista de pedidos foi fechada/enviada
@@ -269,20 +308,19 @@ def menu_with_dishes(conn: sqlite3.Connection, meal_date: str) -> dict | None:
 
 
 def day_orders(conn: sqlite3.Connection, meal_date: str) -> list[dict]:
+    """Refeições do dia (reservas + convidados), por categoria e nome."""
     rows = conn.execute(
-        """
-        SELECT o.id, o.meal_date, o.category, o.dish_kind AS kind, o.dish_name, o.created_at, o.updated_at,
-               o.confirmed_at, o.email_status, o.email_error,
-               u.id AS user_id, u.name AS user_name, u.email AS user_email, u.company AS company,
-               u.avatar_emoji AS emoji, (SELECT a.updated_at FROM user_avatars a WHERE a.user_id = u.id) AS avatar_at
-          FROM orders o JOIN users u ON u.id = o.user_id
-         WHERE o.meal_date = ?
-         ORDER BY """ + CATEGORY_ORDER_SQL.format(col="o.category") + """, o.dish_kind DESC,
-                  u.name COLLATE NOCASE
-        """,
+        "SELECT * FROM (" + MEALS_SQL + ") m WHERE m.meal_date = ? ORDER BY "
+        + CATEGORY_ORDER_SQL.format(col="m.category") + ", m.kind DESC, m.user_name COLLATE NOCASE",
         (meal_date,),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def meals_count(conn: sqlite3.Connection, where: str, params: tuple) -> int:
+    """Conta reservas + convidados (ex.: where='meal_date = ?')."""
+    return (conn.execute(f"SELECT COUNT(*) FROM orders WHERE {where}", params).fetchone()[0]
+            + conn.execute(f"SELECT COUNT(*) FROM guest_orders WHERE {where}", params).fetchone()[0])
 
 
 def meat_counts(orders) -> dict:
