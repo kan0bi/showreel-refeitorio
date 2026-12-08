@@ -593,7 +593,7 @@ class GuestIn(BaseModel):
     meal_date: str
     guest_name: str
     dish_id: int
-    company: str = ""          # Nova Imagem / Light Film / Showreel (vazio = a de quem convida)
+    company: str = ""          # uma de config.COMPANIES (vazio = a de quem convida)
 
 
 class GuestUpdateIn(BaseModel):

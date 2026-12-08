@@ -17,7 +17,7 @@ Primeira versão estável.
   pede refeições e entra na área da Cozinha com as mesmas credenciais.
 - **Convites:** a Administração ativa, conta a conta, o separador «Convites», onde o utilizador pede almoço
   para convidados (visitas, clientes…). Os convidados ficam registados na conta de quem convidou, contam
-  para a empresa escolhida no convite (Nova Imagem, Showreel ou Light Film), aparecem na lista da cozinha, nos totais, nos PDFs e nas Listas de refeições, e ficam
+  para a empresa escolhida no convite (Nova Imagem, Showreel, Light Film, Contracampo ou Outro), aparecem na lista da cozinha, nos totais, nos PDFs e nas Listas de refeições, e ficam
   confirmados quando quem convidou confirma o almoço.
 - **Perfil:** fotografia ou emoji.
 - **Instalar a app:** Android, iPhone/iPad e Windows (PWA), com ícone do Grupo Nova Imagem.

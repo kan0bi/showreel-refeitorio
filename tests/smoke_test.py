@@ -165,6 +165,12 @@ def main():
         except OSError:
             time.sleep(0.1)
 
+    # O teste precisa que «hoje» seja um dia com almoços: ao fim de semana ou num feriado,
+    # adianta o relógio da app para o próximo dia útil (mantendo a hora).
+    if not timeutil.is_meal_day(timeutil.today()):
+        _shift = timeutil.next_meal_day(timeutil.today()) - timeutil.today()
+        _real_clock = timeutil.now
+        timeutil.now = lambda: _real_clock() + _shift
     today = timeutil.today()
     tomorrow = timeutil.next_meal_day(today).isoformat()          # próximo dia com almoço
     later = timeutil.next_meal_day(today + timedelta(days=6)).isoformat()  # sempre com pedidos abertos

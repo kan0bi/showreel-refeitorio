@@ -46,7 +46,7 @@
     const s = state.session || {};
     return `${s.deadline_label || "15h00"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
   };
-  const companyOptions = (selected, name = "company") => ((state.session && state.session.companies) || ["Nova Imagem", "Showreel", "Light Film"])
+  const companyOptions = (selected, name = "company") => ((state.session && state.session.companies) || ["Nova Imagem", "Showreel", "Light Film", "Contracampo", "Outro"])
     .map((c) => `<label class="company-opt"><input type="radio" name="${name}" value="${h(c)}" ${selected === c ? "checked" : ""} required><span>${h(c)}</span></label>`).join("");
   function shortDate(iso) {
     const [y, m, d] = iso.split("-");
@@ -290,8 +290,10 @@
           </form>
           <div id="sys-status"></div>
         </div>
-        <a class="kitchen-link" href="#/cozinha">👩‍🍳 Acesso da cozinha</a>
-        <a class="kitchen-link" style="margin-top:8px;font-size:.9rem" href="#/admin">🛡️ Administração</a>
+        <nav class="acessos" aria-label="Outros acessos">
+          <a href="#/cozinha">👩‍🍳 Acesso da cozinha</a>
+          <a href="#/admin">🛡️ Administração</a>
+        </nav>
         ${demoBox()}
         ${iosHint}
       </div>`;
@@ -446,7 +448,7 @@
             ${todayInner}
             ${guestsToday}
           </section>
-          <a class="kitchen-link" href="#/perfil" style="margin-top:12px">🙂 O meu perfil · fotografia e emoji</a>
+          ${adminNav ? "" : `<a class="kitchen-link" href="#/perfil" style="margin-top:12px">🙂 O meu perfil · fotografia e emoji</a>`}
         </aside>
         <section>
           <div id="install-card"></div>
@@ -1677,7 +1679,7 @@
         <section>
           <div class="card"><div class="eyebrow">👥 Convites</div><h1 style="margin:0 0 6px">Almoço para convidados</h1>
             <p class="small muted" style="margin:0">Reserve almoço para visitas, clientes ou outras pessoas sem conta na app. Os convidados ficam
-              registados na sua conta e seguem na lista da cozinha, na empresa que escolher para cada convidado (Nova Imagem, Light Film ou Showreel). Aplica-se o mesmo prazo: até às ${deadlineText()}.
+              registados na sua conta e seguem na lista da cozinha, na empresa que escolher para cada convidado. Aplica-se o mesmo prazo: até às ${deadlineText()}.
               No dia, os convidados ficam confirmados quando confirmar o seu almoço (ou com o botão «Confirmar almoço dos convidados»).</p></div>
           ${d.upcoming.length ? d.upcoming.map(dayCard).join("") : `<div class="card empty"><div class="big">📋</div><p>Ainda não há ementas publicadas para os próximos dias.</p></div>`}
         </section>

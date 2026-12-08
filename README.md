@@ -60,7 +60,7 @@ e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só
 
 | Acesso | Como entra | O que faz |
 |---|---|---|
-| **Colaborador** | cria conta no ecrã inicial (ou é criado pela Administração) | indica a empresa (Nova Imagem, Showreel ou Light Film), escolhe o prato, altera/cancela até às 15h00 do dia útil anterior, confirma o almoço no dia; em **O meu perfil** põe uma **fotografia** ou um **emoji** |
+| **Colaborador** | cria conta no ecrã inicial (ou é criado pela Administração) | indica a empresa (Nova Imagem, Showreel, Light Film, Contracampo ou Outro), escolhe o prato, altera/cancela até às 15h00 do dia útil anterior, confirma o almoço no dia; em **O meu perfil** põe uma **fotografia** ou um **emoji** |
 | **Cozinha** | «Acesso da cozinha» com `ADMIN_USER`/`ADMIN_PASS` do `.env` **ou** com uma conta de cozinha criada pela Administração (email + palavra-passe), **que só fica ativa depois de a pessoa confirmar o email** no link que recebe | ementas, confirmados em tempo real, PDF final, impressão A4, email |
 | **Administração** | link «Administração» com credenciais **confirmadas por email** (ou, opcionalmente, `SYSADMIN_USER`/`SYSADMIN_PASS` do `.env`) | tudo o que a cozinha faz **e ainda**: |
 
@@ -71,7 +71,7 @@ inicial (Entrar) com o email e a palavra-passe. As credenciais iniciais (`admini
 **Convites (almoço para convidados):** em *Administração → Contas*, a opção **«👥 Pode fazer convites»** ativa,
 conta a conta, o separador **«Convites»**. Aí o utilizador reserva almoço para convidados (nome + prato, até 10 por dia,
 com o mesmo prazo das 15h00). Os convidados ficam registados na conta de quem convidou (com histórico); em cada convite escolhe-se a
-empresa do convidado (Nova Imagem, Showreel ou Light Film — por omissão a de quem convida), e entram na lista da cozinha, nos totais, nos PDFs, no email das 15h00, na impressão das 15h30 e nas
+empresa do convidado (Nova Imagem, Showreel, Light Film, Contracampo ou Outro — por omissão a de quem convida), e entram na lista da cozinha, nos totais, nos PDFs, no email das 15h00, na impressão das 15h30 e nas
 Listas de refeições (como «Nome (convidado de …)»). No dia, ficam confirmados quando quem convidou confirma o almoço.
 Desativar a opção impede novos convites; os que já estavam feitos mantêm-se.
 

@@ -167,3 +167,16 @@ table.data th { text-transform: none; letter-spacing: 0; font-size: .86rem; font
   transform: rotate(-4deg);
 }
 .auth-hero h1 { font-size: 2.1rem; font-stretch: 78%; font-weight: 850; }
+
+/* acessos da cozinha e da Administração (ecrã de entrada): dois botões brancos numa barra cinzenta, como os separadores Entrar / Criar conta */
+.acessos { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: #e4e7eb; border-radius: 14px; padding: 4px; margin-top: 18px; }
+.acessos a { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 48px; border-radius: 11px;
+  background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .08);
+  font-weight: 700; color: var(--grafite); text-decoration: none; text-align: center; padding: 6px 8px; line-height: 1.2; }
+.acessos a:hover { box-shadow: 0 2px 8px rgba(0, 0, 0, .14); }
+
+/* escolha da empresa: 3 em cima e as restantes 2 a meia largura (ex.: Contracampo / Outro) */
+.company-pick { grid-template-columns: repeat(6, 1fr); }
+.company-pick .company-opt { grid-column: span 2; }
+.company-pick .company-opt:nth-child(4):nth-last-child(2),
+.company-pick .company-opt:nth-child(5):nth-last-child(1) { grid-column: span 3; }

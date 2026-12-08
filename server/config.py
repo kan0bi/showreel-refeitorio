@@ -67,7 +67,7 @@ DEADLINE_WEEKDAYS_ONLY = _bool("DEADLINE_WEEKDAYS_ONLY", True)
 AUTO_ORDERS_LIST = _bool("AUTO_ORDERS_LIST", True)
 
 # Empresas a que os colaboradores podem pertencer
-COMPANIES = ("Nova Imagem", "Showreel", "Light Film")
+COMPANIES = ("Nova Imagem", "Showreel", "Light Film", "Contracampo", "Outro")
 
 # Perfil Cozinha (Admin)
 ADMIN_USER = _env("ADMIN_USER", "cozinha")
