@@ -55,9 +55,9 @@ def build(meal_date: str) -> dict:
     }
 
 
-def pdf(meal_date: str) -> tuple[bytes, str, dict]:
+def pdf(meal_date: str, mono: bool = False) -> tuple[bytes, str, dict]:
     data = build(meal_date)
-    return pdfs.orders_list_pdf(data), f"lista-pedidos-{meal_date}.pdf", data
+    return pdfs.orders_list_pdf(data, mono=mono), f"lista-pedidos-{meal_date}.pdf", data
 
 
 def send(meal_date: str, automatic: bool = False) -> tuple[str, list[str]]:
@@ -92,21 +92,29 @@ def auto_print_enabled() -> bool:
     return settings.get_raw().get("auto_print_list", "1") != "0"
 
 
+def auto_print_color() -> bool:
+    """Impressão automática a cores (por omissão) ou a preto e branco — escolhida pela Administração."""
+    return settings.get_raw().get("auto_print_color", "cor") != "pb"
+
+
 def auto_print(meal_date: str) -> str:
     """Imprime de imediato a lista na impressora de rede predefinida. Devolve o texto para o estado da lista."""
     from . import printers
     if not auto_print_enabled():
         return ""
-    data_pdf, _name, data = pdf(meal_date)
+    color = auto_print_color()
+    data_pdf, _name, data = pdf(meal_date, mono=not color)
     if data["totals"]["total"] == 0:
         return ""
     if not printers.list_saved():
         log.warning("Lista de %s: não há impressora de rede configurada para a impressão automática.", meal_date)
         return " · sem impressora configurada"
     try:
-        p = printers.print_pdf(data_pdf, f"Lista de pedidos {timeutil.short_date(date.fromisoformat(meal_date))}")
-        log.info("Lista de %s impressa em «%s».", meal_date, p["name"])
-        return f" · impressa em «{p['name']}»"
+        p = printers.print_pdf(data_pdf, f"Lista de pedidos {timeutil.short_date(date.fromisoformat(meal_date))}",
+                               color=color)
+        modo = "a cores" if color else "a preto e branco"
+        log.info("Lista de %s impressa %s em «%s».", meal_date, modo, p["name"])
+        return f" · impressa {modo} em «{p['name']}»"
     except printers.PrintError as exc:
         log.error("Impressão automática da lista de %s: %s", meal_date, exc)
         return f" · impressão falhou: {exc}"

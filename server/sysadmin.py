@@ -572,7 +572,8 @@ class ScanIn(BaseModel):
 
 
 class PrintSettingsIn(BaseModel):
-    auto_print_list: bool = True
+    auto_print_list: bool | None = None
+    auto_print_color: str | None = None  # "cor" ou "pb" (preto e branco)
 
 
 def _auto_print_enabled() -> bool:
@@ -583,7 +584,13 @@ def _auto_print_enabled() -> bool:
 @router.get("/api/sys/printers")
 def list_printers(_: bool = Depends(require_sysadmin)):
     return {"printers": printers.list_saved(), "network": printers.default_network(),
-            "server_ip": printers.local_ip(), "auto_print_list": _auto_print_enabled()}
+            "server_ip": printers.local_ip(), "auto_print_list": _auto_print_enabled(),
+            "auto_print_color": "cor" if orderlist_color() else "pb"}
+
+
+def orderlist_color() -> bool:
+    from . import orderlist
+    return orderlist.auto_print_color()
 
 
 @router.post("/api/sys/printers/scan")
@@ -612,9 +619,19 @@ def add_printer(body: PrinterIn, _: bool = Depends(require_sysadmin)):
 
 @router.put("/api/sys/printers/settings")
 def save_print_settings(body: PrintSettingsIn, _: bool = Depends(require_sysadmin)):
-    settings.save({"auto_print_list": "1" if body.auto_print_list else "0"})
-    return {"ok": True, "message": "Impressão automática da lista de pedidos " +
-            ("ativada." if body.auto_print_list else "desativada.")}
+    msgs = []
+    if body.auto_print_color is not None:
+        if body.auto_print_color not in ("cor", "pb"):
+            raise HTTPException(400, "Escolha «cor» ou «pb» (preto e branco).")
+        settings.save({"auto_print_color": body.auto_print_color})
+        msgs.append("A impressão automática passa a sair " +
+                    ("a cores." if body.auto_print_color == "cor" else "a preto e branco."))
+    if body.auto_print_list is not None:
+        settings.save({"auto_print_list": "1" if body.auto_print_list else "0"})
+        msgs.append("Impressão automática da lista de pedidos " + ("ativada." if body.auto_print_list else "desativada."))
+    if not msgs:
+        raise HTTPException(400, "Nada para alterar.")
+    return {"ok": True, "message": " ".join(msgs)}
 
 
 @router.put("/api/sys/printers/{printer_id}/default")

@@ -82,7 +82,7 @@ def start_fake_printers() -> tuple[int, int]:
                 resp += P._attr(P.T_TEXT, "printer-make-and-model", "Impressora Falsa 3000")
                 resp += P._attr(P.T_MIME, "document-format-supported", "application/pdf") + P._attr(P.T_MIME, "", "image/urf")
             elif op == P.OP_PRINT_JOB:
-                PRINTED.append(("ipp", body[body.index(b"%PDF"):]))
+                PRINTED.append(("ipp", body[body.index(b"%PDF"):], body[:body.index(b"%PDF")]))
                 resp += bytes([0x02]) + P._attr(P.T_INTEGER, "job-id", _st.pack(">i", 7))
             resp += bytes([0x03])
             self.send_response(200)
@@ -474,6 +474,19 @@ def main():
     check(a.call("PUT", "/api/sys/printers/settings", {"auto_print_list": False})[0] == 200
           and orderlist.auto_print(today.isoformat()) == "", "a Administração pode desligar a impressão automática")
     a.call("PUT", "/api/sys/printers/settings", {"auto_print_list": True})
+    check(a.call("GET", "/api/sys/printers")[1]["auto_print_color"] == "cor", "impressão automática a cores por omissão")
+    s, r = a.call("PUT", "/api/sys/printers/settings", {"auto_print_color": "pb"})
+    check(s == 200 and a.call("GET", "/api/sys/printers")[1]["auto_print_color"] == "pb" and not orderlist.auto_print_color(),
+          "a Administração escolhe imprimir a preto e branco")
+    check(a.call("PUT", "/api/sys/printers/settings", {"auto_print_color": "azul"})[0] == 400, "opção de cor inválida é recusada")
+    mono_pdf = orderlist.pdf(today.isoformat(), mono=True)[0]
+    check(mono_pdf.startswith(b"%PDF") and mono_pdf != orderlist.pdf(today.isoformat())[0], "lista em PDF a preto e branco")
+    PRINTED.clear()
+    st = orderlist.auto_print(today.isoformat())
+    time.sleep(0.3)
+    check("a preto e branco" in st and PRINTED and b"monochrome" in PRINTED[-1][2],
+          "impressão automática a preto e branco (pede «monochrome» à impressora IPP)")
+    a.call("PUT", "/api/sys/printers/settings", {"auto_print_color": "cor"})
 
     print("Convites: almoço para convidados (permissão dada pela Administração, conta a conta)")
     ana_id = u.call("GET", "/api/session")[1]["user"]["id"]

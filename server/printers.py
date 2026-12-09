@@ -140,13 +140,22 @@ def ipp_info(host: str, port: int = 631, path: str | None = None, timeout: float
     raise last_error or PrintError("A impressora não respondeu por IPP.")
 
 
-def ipp_print(host: str, port: int, path: str, pdf: bytes, job_name: str, timeout: float = 30) -> None:
+T_JOB = 0x02
+
+
+def ipp_print(host: str, port: int, path: str, pdf: bytes, job_name: str, timeout: float = 30,
+              color: bool | None = None) -> None:
+    """color=False pede «preto e branco» (print-color-mode=monochrome); color=True pede cores;
+    None deixa a predefinição da impressora. Se a impressora não conhecer o atributo, ignora-o."""
     uri = f"ipp://{host}:{port}{path}"
-    req = _request(OP_PRINT_JOB, uri, [
+    extra = [
         _attr(T_NAME, "requesting-user-name", "refeitorio"),
         _attr(T_NAME, "job-name", job_name[:100]),
         _attr(T_MIME, "document-format", "application/pdf"),
-    ])
+    ]
+    if color is not None:
+        extra.append(bytes([T_JOB]) + _attr(T_KEYWORD, "print-color-mode", "color" if color else "monochrome"))
+    req = _request(OP_PRINT_JOB, uri, extra)
     status, attrs = _parse(_post(host, port, path, req + pdf, timeout))
     if status >= 0x0100:
         msg = (attrs.get("status-message") or [""])[0]
@@ -280,11 +289,12 @@ def remove(printer_id: int) -> None:
             conn.execute("UPDATE printers SET is_default = 1 WHERE id = (SELECT id FROM printers ORDER BY id LIMIT 1)")
 
 
-def print_pdf(pdf: bytes, job_name: str, printer_id: int | None = None) -> dict:
-    """Envia um PDF para a impressora indicada (ou a predefinida). Devolve a impressora usada."""
+def print_pdf(pdf: bytes, job_name: str, printer_id: int | None = None, color: bool | None = None) -> dict:
+    """Envia um PDF para a impressora indicada (ou a predefinida). Devolve a impressora usada.
+    color: ver ipp_print (no RAW / 9100 só conta o próprio PDF, que já vem a preto e branco)."""
     p = get(printer_id)
     if p["protocol"] == "ipp":
-        ipp_print(p["host"], p["port"], p["path"], pdf, job_name)
+        ipp_print(p["host"], p["port"], p["path"], pdf, job_name, color=color)
     else:
         raw_print(p["host"], p["port"], pdf)
     return p

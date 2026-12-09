@@ -1,6 +1,7 @@
 """Geração de PDFs (fpdf2): comprovativo de pedido e relatório de confirmados (A4)."""
 from __future__ import annotations
 
+import io
 import re
 from datetime import date
 
@@ -69,19 +70,58 @@ def t(text: object) -> str:
 
 
 LOGO_FILE = config.STATIC_DIR / "img" / "logo-gni-claro.png"
+LOGO_DARK_FILE = config.STATIC_DIR / "img" / "logo-gni.png"
 LOGO_RATIO = 596 / 200  # largura / altura do logótipo
 
 
+def _grey(r: int, g: int, b: int, limit: int) -> int:
+    """Tom de cinzento de uma cor. Cores fortes (categorias, amarelo) ficam no máximo em «limit»,
+    para o texto branco por cima continuar legível; os cinzentos mantêm-se."""
+    level = round(0.299 * r + 0.587 * g + 0.114 * b)
+    return level if max(r, g, b) - min(r, g, b) < 24 else min(level, limit)
+
+
+def _mono_logo():
+    """Logótipo escuro (para fundo branco) convertido para tons de cinzento."""
+    from PIL import Image
+    im = Image.open(LOGO_DARK_FILE).convert("RGBA")
+    grey = im.convert("L").point(lambda v: int(v * 0.55))  # mais escuro, para sair bem no papel
+    out = Image.merge("LA", (grey, im.getchannel("A")))
+    buf = io.BytesIO()
+    out.save(buf, format="PNG")
+    buf.seek(0)
+    return buf
+
+
 class BrandedPDF(FPDF):
-    def __init__(self, title: str):
+    def __init__(self, title: str, mono: bool = False):
         super().__init__(orientation="P", unit="mm", format="A4")
+        self.mono = mono  # preto e branco (impressão sem cor)
         self.doc_title = title
         self.set_auto_page_break(auto=True, margin=18)
         self.set_margins(15, 15, 15)
         self.set_title(t(f"Grupo Nova Imagem Refeitório - {title}"))
         self.set_author(t("Grupo Nova Imagem Refeitório"))
 
+    # em preto e branco, todas as cores passam a tons de cinzento (sem gastar tinta de cor)
+    def set_fill_color(self, r, g=-1, b=-1):
+        if self.mono and g != -1:
+            r = g = b = _grey(r, g, b, 95)
+        super().set_fill_color(r, g, b)
+
+    def set_text_color(self, r, g=-1, b=-1):
+        if self.mono and g != -1:
+            r = g = b = _grey(r, g, b, 60)
+        super().set_text_color(r, g, b)
+
+    def set_draw_color(self, r, g=-1, b=-1):
+        if self.mono and g != -1:
+            r = g = b = _grey(r, g, b, 40)
+        super().set_draw_color(r, g, b)
+
     def header(self):
+        if self.mono:
+            return self._header_mono()
         self.set_fill_color(*DARK)
         self.rect(0, 0, 210, 26, style="F")
         self.set_fill_color(*ACCENT)
@@ -105,6 +145,31 @@ class BrandedPDF(FPDF):
         self.set_text_color(200, 203, 210)
         self.set_font("Helvetica", "", 9)
         self.cell(0, 5, t(self.doc_title))
+        self.set_y(34)
+        self.set_text_color(*DARK)
+
+    def _header_mono(self):
+        """Cabeçalho para preto e branco: fundo branco (sem a faixa escura), logótipo escuro e uma linha."""
+        logo_h = 15
+        logo_w = logo_h * LOGO_RATIO
+        if LOGO_DARK_FILE.exists():
+            self.image(_mono_logo(), x=15, y=5.5, h=logo_h)
+        x = 15 + logo_w + 5
+        self.set_draw_color(*DARK)
+        self.set_line_width(0.6)
+        self.line(x, 7, x, 19)
+        self.set_xy(x + 4, 7)
+        self.set_text_color(*DARK)
+        self.set_font("Helvetica", "B", 16)
+        self.set_char_spacing(2)
+        self.cell(0, 7, t("REFEITÓRIO"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        self.set_char_spacing(0)
+        self.set_xy(x + 4, 14.5)
+        self.set_text_color(*GREY)
+        self.set_font("Helvetica", "", 9)
+        self.cell(0, 5, t(self.doc_title))
+        self.set_line_width(0.4)
+        self.line(15, 26, 195, 26)
         self.set_y(34)
         self.set_text_color(*DARK)
 
@@ -361,9 +426,10 @@ def meals_list_pdf(data: dict) -> bytes:
     return bytes(pdf.output())
 
 
-def orders_list_pdf(data: dict) -> bytes:
-    """Lista de pedidos para a cozinha organizar a produção: por prato, por empresa e nominal."""
-    pdf = BrandedPDF("Lista de pedidos para a cozinha")
+def orders_list_pdf(data: dict, mono: bool = False) -> bytes:
+    """Lista de pedidos para a cozinha organizar a produção: por prato, por empresa e nominal.
+    mono=True: versão em preto e branco (tons de cinzento), para a impressão automática sem cor."""
+    pdf = BrandedPDF("Lista de pedidos para a cozinha", mono=mono)
     pdf.alias_nb_pages()
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 20)

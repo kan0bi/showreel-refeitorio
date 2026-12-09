@@ -1003,7 +1003,7 @@
         <li><div class="grow"><div class="title">Versão da app</div><div class="sub">Versão instalada no servidor</div></div><b>v${h(d.version || "")}</b></li>
         <li><div class="grow"><div class="title">Hora limite dos pedidos</div><div class="sub">${h(d.deadline_label)} do dia útil anterior (${h(d.timezone)}) — ex.: almoço de segunda → sexta às ${h(d.deadline_label)}</div></div></li>
         <li><div class="grow"><div class="title">Impressão automática da lista de pedidos</div><div class="sub">${d.auto_print_list
-          ? (d.printers ? `Às ${h(d.print_label)} a lista do dia que fechou às ${h(d.deadline_label)} sai na impressora da rede predefinida.` : "Ligada, mas ainda não há impressora da rede configurada (Administração → Impressora).")
+          ? (d.printers ? `Às ${h(d.print_label)} a lista do dia que fechou às ${h(d.deadline_label)} sai na impressora da rede predefinida, ${d.auto_print_color === "pb" ? "a preto e branco" : "a cores"}.` : "Ligada, mas ainda não há impressora da rede configurada (Administração → Impressora).")
           : "Desligada (Administração → Impressora)."}</div></div>
           <span class="badge ${d.auto_print_list && d.printers ? "badge-open" : "badge-closed"}">${d.auto_print_list && d.printers ? "ativa" : "inativa"}</span></li>
         <li><div class="grow"><div class="title">Dias com almoço</div><div class="sub">Segunda a sexta-feira, exceto feriados</div></div></li>
@@ -1569,6 +1569,11 @@
       <label class="check" style="margin-top:10px"><input type="checkbox" id="np-auto" ${d.auto_print_list ? "checked" : ""}>
         Imprimir automaticamente a lista de pedidos na impressora predefinida às ${h((state.session && state.session.print_label) || "15h30")}
         (os pedidos fecham às ${h((state.session && state.session.deadline_label) || "15h00")}; só a lista do dia que fecha)</label>
+      <div class="field" style="margin-top:10px"><span>Impressão automática</span>
+        <div class="acessos cor-pick" role="radiogroup" aria-label="Cor da impressão automática">
+          <button type="button" role="radio" data-pcolor="cor" aria-checked="${d.auto_print_color !== "pb"}">🎨 A cores</button>
+          <button type="button" role="radio" data-pcolor="pb" aria-checked="${d.auto_print_color === "pb"}">⚫ Preto e branco</button>
+        </div></div>
       <div class="kitchen-layout" style="margin-top:14px">
         <div>
           <h3>Procurar na rede</h3>
@@ -1608,6 +1613,13 @@
       try { const r = await api("PUT", "/api/sys/printers/settings", { auto_print_list: e.target.checked }); toast(r.message, "ok"); }
       catch (err) { toast(err.message, "err"); e.target.checked = !e.target.checked; }
     };
+    card.querySelectorAll("[data-pcolor]").forEach((b) => { b.onclick = async () => {
+      if (b.getAttribute("aria-checked") === "true") return;
+      try {
+        const r = await api("PUT", "/api/sys/printers/settings", { auto_print_color: b.dataset.pcolor });
+        card.querySelectorAll("[data-pcolor]").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+        toast(r.message, "ok");
+      } catch (e) { toast(e.message, "err"); } }; });
     const scanForm = document.getElementById("np-scan");
     scanForm.onsubmit = async (ev) => {
       ev.preventDefault();

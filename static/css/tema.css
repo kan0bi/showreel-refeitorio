@@ -180,3 +180,10 @@ table.data th { text-transform: none; letter-spacing: 0; font-size: .86rem; font
 .company-pick .company-opt { grid-column: span 2; }
 .company-pick .company-opt:nth-child(4):nth-last-child(2),
 .company-pick .company-opt:nth-child(5):nth-last-child(1) { grid-column: span 3; }
+
+/* escolha «A cores / Preto e branco» da impressão automática: igual aos separadores Entrar / Criar conta */
+.cor-pick { margin-top: 0; max-width: 460px; }
+.cor-pick button { min-height: 44px; border: 0; border-radius: 11px; background: transparent; cursor: pointer;
+  font: inherit; font-weight: 700; color: #6b7280; }
+.cor-pick button[aria-checked="true"] { background: #fff; color: var(--grafite); box-shadow: 0 1px 4px rgba(0, 0, 0, .08); }
+.cor-pick button:focus-visible { outline: 3px solid #F5B700; outline-offset: 2px; }

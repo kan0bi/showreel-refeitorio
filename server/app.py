@@ -910,6 +910,7 @@ def admin_status(_: bool = Depends(require_admin)):
         "today": timeutil.today().isoformat(),
         "tomorrow": timeutil.next_meal_day().isoformat(),
         "auto_print_list": orderlist.auto_print_enabled(),
+        "auto_print_color": "cor" if orderlist.auto_print_color() else "pb",
         "print_label": config.AUTO_PRINT_LABEL,
         "printers": len(printers.list_saved()),
         "version": config.APP_VERSION,
