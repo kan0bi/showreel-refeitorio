@@ -801,10 +801,17 @@
   async function loadEditor(date) {
     let d;
     try { d = await api("GET", `/api/admin/menus/${date}`); } catch (e) { toast(e.message, "err"); return; }
+    state.editor = { date, dishes: editorSlots(d.menu, true), notes: d.menu ? d.menu.notes : "", exists: !!d.menu, orders: d.orders, open: d.open, long: d.long_date,
+      mealDay: d.meal_day !== false, noMeal: d.no_meal_reason || "", nextDay: d.next_meal_day, repeat: null };
+    drawEditor();
+  }
+
+  // Pratos de uma ementa nos espaços fixos do editor (carne vermelha + carne branca, 1 de peixe, 1 vegan, 1 de dieta).
+  // keepIds=false quando se copia de outra ementa (os pratos são novos neste dia).
+  function editorSlots(menu, keepIds) {
     const dishes = {};
     CATS.forEach((c) => {
-      // espaços fixos por categoria (carne vermelha + carne branca, 1 de peixe, 1 vegan, 1 de dieta)
-      const saved = d.menu ? (d.menu.dishes[c] || []).map((x) => ({ id: x.id, name: x.name, kind: x.kind || "" })) : [];
+      const saved = menu ? (menu.dishes[c] || []).map((x) => ({ id: keepIds ? x.id : null, name: x.name, kind: x.kind || "" })) : [];
       if (c === "carne") {
         const slots = MEAT_KINDS.map((k) => saved.find((x) => x.kind === k) || null);
         saved.filter((x) => !MEAT_KINDS.includes(x.kind)).forEach((x) => {   // pratos antigos sem tipo: 1.º livre, 2.º livre
@@ -817,8 +824,67 @@
         while (dishes[c].length < CAT_MAX[c]) dishes[c].push({ id: null, name: "", kind: "" });
       }
     });
-    state.editor = { date, dishes, notes: d.menu ? d.menu.notes : "", exists: !!d.menu, orders: d.orders, open: d.open, long: d.long_date,
-      mealDay: d.meal_day !== false, noMeal: d.no_meal_reason || "", nextDay: d.next_meal_day };
+    return dishes;
+  }
+
+  // --- Repetir uma ementa anterior: copia os pratos para o editor (só fica publicada ao carregar em Publicar)
+  function repeatMenu(m) {
+    const ed = state.editor;
+    if (!ed) return;
+    const typed = CATS.some((c) => ed.dishes[c].some((d) => d.name.trim()));
+    if (typed && !confirm(`Substituir os pratos que estão no editor pelos de ${shortDate(m.meal_date)}?`)) return;
+    // mantém os ids dos pratos já gravados neste dia (as reservas ficam ligadas ao mesmo espaço)
+    const copy = editorSlots(m, false);
+    CATS.forEach((c) => copy[c].forEach((x, i) => { const old = ed.dishes[c][i]; if (old && old.id && (c !== "carne" || old.kind === x.kind)) x.id = old.id; }));
+    ed.dishes = copy;
+    ed.notes = m.notes || "";
+    ed.repeat = null;
+    ed.copiedFrom = m.meal_date;
+    drawEditor();
+    toast(`Pratos de ${shortDate(m.meal_date)} copiados. Reveja e carregue em «${ed.exists ? "Guardar alterações" : "Publicar ementa"}».`, "ok");
+    const el = document.getElementById("editor");
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function repeatPanel(ed) {
+    if (!ed.repeat) return "";
+    const weeks = ed.repeat.weeks;
+    const since = addDays(todayISO(), -7 * weeks);
+    const menus = (ed.repeat.menus || []).filter((m) => m.meal_date !== ed.date && m.meal_date >= since)
+      .sort((a, b) => (a.meal_date < b.meal_date ? 1 : -1));
+    const ago = (iso) => {
+      const n = Math.round((Date.parse(todayISO()) - Date.parse(iso)) / 86400000);
+      return n === 0 ? "hoje" : n < 0 ? (n === -1 ? "amanhã" : `daqui a ${-n} dias`) : n === 1 ? "ontem" : `há ${n} dias`;
+    };
+    return `<div class="repeat-panel">
+      <div class="repeat-head"><b>Repetir uma ementa anterior</b>
+        <button type="button" class="icon-btn" id="rp-close" aria-label="Fechar">✕</button></div>
+      <div class="acessos cor-pick repeat-weeks" role="radiogroup" aria-label="Ementas dos últimos">
+        ${[1, 2, 4].map((w) => `<button type="button" role="radio" data-weeks="${w}" aria-checked="${w === weeks}">${w === 1 ? "1 semana" : `${w} semanas`}</button>`).join("")}
+      </div>
+      ${ed.repeat.loading ? `<div class="loading"><div class="spinner"></div></div>`
+        : !menus.length ? `<p class="small muted" style="margin:12px 0 0">Não há ementas ${weeks === 1 ? "na última semana" : `nas últimas ${weeks} semanas`}.</p>`
+        : `<ul class="repeat-list">${menus.map((m) => `
+          <li>
+            <div class="grow">
+              <div class="title">${h(cap(m.long_date))} <span class="muted small">· ${ago(m.meal_date)}</span></div>
+              <div class="menu-summary">${CATS.map((c) => (m.dishes[c] || []).length ? `<div><b class="c-${c}">${CAT_LABEL[c]}</b> ${(m.dishes[c] || []).map((x) => (c === "carne" && KIND_LABEL[x.kind] ? `<span class="muted small">${KIND_LABEL[x.kind].replace("Carne ", "")}:</span> ` : "") + h(x.name)).join(" · ")}</div>` : "").join("")}</div>
+            </div>
+            <button type="button" class="btn btn-accent btn-sm" data-use="${m.meal_date}">Usar esta</button>
+          </li>`).join("")}</ul>`}
+    </div>`;
+  }
+
+  async function openRepeat(weeks) {
+    const ed = state.editor;
+    ed.repeat = { weeks, menus: ed.repeat && ed.repeat.menus, loading: !(ed.repeat && ed.repeat.menus) };
+    drawEditor();
+    if (ed.repeat.menus) return;
+    try {
+      const d = await api("GET", "/api/admin/menus");
+      if (state.editor !== ed || !ed.repeat) return;
+      ed.repeat = { weeks: ed.repeat.weeks, menus: d.menus, loading: false };
+    } catch (e) { toast(e.message, "err"); ed.repeat = null; }
     drawEditor();
   }
 
@@ -835,6 +901,9 @@
         ${!ed.mealDay ? `<span class="badge badge-closed">sem almoços</span>` : ed.open ? `<span class="badge badge-open">aberto</span>` : `<span class="badge badge-closed">prazo encerrado</span>`}
         ${ed.orders ? `· <b>${ed.orders} reserva(s)</b>` : ""}</p>
       ${past ? `<div class="notice notice-warn"><span class="ico">⚠️</span><div>Este dia já passou e não pode ser alterado.</div></div>` : ""}
+      ${!past && ed.mealDay ? (ed.repeat ? repeatPanel(ed)
+        : `<button type="button" class="btn btn-light repeat-btn" id="ed-repeat">🔁 Repetir uma ementa anterior</button>`) : ""}
+      ${ed.copiedFrom && !ed.repeat ? `<p class="small copied-note">🔁 Pratos copiados de ${h(shortDate(ed.copiedFrom))} — ainda não publicados.</p>` : ""}
       ${!ed.mealDay ? `<div class="notice notice-danger"><span class="ico">🗓️</span><div>${h(ed.noMeal)} As ementas são só de segunda a sexta-feira, exceto feriados.
         <div style="margin-top:8px"><button type="button" class="btn btn-light btn-sm" id="ed-next">Ir para ${h(shortDate(ed.nextDay))} →</button></div></div></div>` : ""}
       <div class="cats">
@@ -860,6 +929,14 @@
       inp.oninput = () => { ed.dishes[inp.dataset.cat][Number(inp.dataset.i)].name = inp.value; };
     });
     el.querySelector("#ed-notes").oninput = (e) => { ed.notes = e.target.value; };
+    const repBtn = el.querySelector("#ed-repeat");
+    if (repBtn) repBtn.onclick = () => openRepeat(2);
+    const rpClose = el.querySelector("#rp-close");
+    if (rpClose) rpClose.onclick = () => { ed.repeat = null; drawEditor(); };
+    el.querySelectorAll("[data-weeks]").forEach((b) => { b.onclick = () => openRepeat(Number(b.dataset.weeks)); });
+    el.querySelectorAll("[data-use]").forEach((b) => {
+      b.onclick = () => { const m = ed.repeat.menus.find((x) => x.meal_date === b.dataset.use); if (m) repeatMenu(m); };
+    });
     const nextBtn = el.querySelector("#ed-next");
     if (nextBtn) nextBtn.onclick = () => { history.replaceState(null, "", `#/cozinha/ementas?data=${ed.nextDay}`); loadEditor(ed.nextDay); };
     el.querySelectorAll("[data-remove]").forEach((b) => {
@@ -905,8 +982,19 @@
           <div class="menu-summary">${CATS.map((c) => `<div><b class="c-${c}">${CAT_LABEL[c]}</b> ${(m.dishes[c] || []).map((x) => (c === "carne" && KIND_LABEL[x.kind] ? `<span class="muted small">${KIND_LABEL[x.kind].replace("Carne ", "")}:</span> ` : "") + h(x.name)).join(" · ")}</div>`).join("")}</div>
           <div class="small muted">${m.orders} reserva(s) · ${m.open ? "pedidos abertos" : "prazo encerrado"}</div>
         </div>
-        ${m.meal_date >= today ? `<a class="btn btn-light btn-sm" href="#/cozinha/ementas?data=${m.meal_date}">Editar</a>` : `<a class="btn btn-light btn-sm" href="#/cozinha/reservas?data=${m.meal_date}">Ver</a>`}
+        <div class="list-actions">
+          ${m.meal_date >= today ? `<a class="btn btn-light btn-sm" href="#/cozinha/ementas?data=${m.meal_date}">Editar</a>` : `<a class="btn btn-light btn-sm" href="#/cozinha/reservas?data=${m.meal_date}">Ver</a>`}
+          <button type="button" class="btn btn-light btn-sm" data-repeat="${m.meal_date}" title="Copiar estes pratos para a ementa que está a editar">🔁 Repetir</button>
+        </div>
       </li>`).join("")}</ul>`;
+    el.querySelectorAll("[data-repeat]").forEach((b) => {
+      b.onclick = () => {
+        const ed = state.editor;
+        if (!ed || ed.date < todayISO() || !ed.mealDay) { toast("Escolha primeiro, no editor, um dia com almoço para onde copiar a ementa.", "err"); return; }
+        if (b.dataset.repeat === ed.date) { toast("Esta já é a ementa do dia que está a editar.", "err"); return; }
+        repeatMenu(d.menus.find((x) => x.meal_date === b.dataset.repeat));
+      };
+    });
   }
 
   // --- Reservas

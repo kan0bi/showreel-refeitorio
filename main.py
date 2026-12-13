@@ -94,6 +94,8 @@ def _find_browser() -> str | None:
 def _seed_demo() -> None:
     """Dados fictícios só para a fotografia (base de dados temporária)."""
 
+    from datetime import timedelta
+
     from server import db, security, timeutil
 
     db.init()
@@ -112,6 +114,23 @@ def _seed_demo() -> None:
         day2: (["Rojões com batata cozida", "Frango de caril"], ["Salmão no forno com legumes salteados"],
                ["Hambúrguer de feijão preto com salada"], ["Frango grelhado com salada verde"]),
     }
+    # ementas das últimas semanas (para experimentar «Repetir uma ementa anterior»)
+    past = [
+        (["Cozido à portuguesa", "Peru estufado com ervilhas"], ["Polvo à lagareiro"],
+         ["Empadão de lentilhas"], ["Robalo grelhado com legumes"]),
+        (["Bitoque com ovo e batata frita", "Frango de churrasco"], ["Bacalhau à Brás"],
+         ["Tofu salteado com legumes"], ["Peito de frango cozido com arroz"]),
+        (["Carne de porco à alentejana", "Esparguete à bolonhesa de peru"], ["Caldeirada de peixe"],
+         ["Feijoada vegetariana"], ["Pescada no vapor com legumes"]),
+        (["Bochechas de porco estufadas", "Coxas de frango no forno"], ["Lombos de salmão grelhados"],
+         ["Risotto de cogumelos"], ["Omelete de claras com salada"]),
+    ]
+    d = today
+    for cats in (past * 3)[:10]:
+        d = d - timedelta(days=1)
+        while not timeutil.is_meal_day(d):
+            d = d - timedelta(days=1)
+        menus[d] = cats
     with db.session() as conn:
         users = [("Ana Martins", "ana@exemplo.pt", "Showreel", "🎬"), ("Bruno Costa", "bruno@exemplo.pt", "Nova Imagem", ""),
                  ("Carla Sousa", "carla@exemplo.pt", "Light Film", "🌻"), ("Duarte Lopes", "duarte@exemplo.pt", "Showreel", "")]
