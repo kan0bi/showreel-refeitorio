@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from . import config, db, mailer, pdfs, printers, security, settings, timeutil, verify
 from .app import _session, require_sysadmin
-from .db import CATEGORIES, CATEGORY_LABELS, CATEGORY_ORDER_SQL, ROLE_LABELS, ROLES, dish_label
+from .db import CATEGORIES, CATEGORY_LABELS, CATEGORY_ORDER_SQL, COUNT_CATEGORIES, ROLE_LABELS, ROLES, dish_label
 
 # Contas que só ficam ativas depois de a pessoa confirmar o email
 VERIFIED_ROLES = ("sysadmin", "kitchen")
@@ -297,7 +297,7 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
                FROM (""" + db.MEALS_SQL + """) o
               WHERE o.meal_date BETWEEN ? AND ?"""
     params: list = [start.isoformat(), end.isoformat()]
-    if category in CATEGORIES:
+    if category in COUNT_CATEGORIES:
         sql += " AND o.category = ?"
         params.append(category)
     if user_id:
@@ -319,10 +319,10 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
     per_day: dict[str, dict] = {}
     per_dish: dict[tuple[str, str, str], int] = {}
     per_company: dict[str, dict] = {}
-    totals = {c: 0 for c in CATEGORIES}
+    totals = {c: 0 for c in COUNT_CATEGORIES}
     confirmed = 0
     for r in rows:
-        d = per_day.setdefault(r["meal_date"], {"meal_date": r["meal_date"], **{c: 0 for c in CATEGORIES},
+        d = per_day.setdefault(r["meal_date"], {"meal_date": r["meal_date"], **{c: 0 for c in COUNT_CATEGORIES},
                                                 "total": 0, "confirmed": 0})
         d[r["category"]] += 1
         d["total"] += 1
@@ -330,7 +330,7 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         key = (r["category"], r["kind"], r["dish_name"])
         per_dish[key] = per_dish.get(key, 0) + 1
         comp = per_company.setdefault(r["company"] or "Sem empresa",
-                                      {"company": r["company"] or "Sem empresa", **{c: 0 for c in CATEGORIES}, "total": 0})
+                                      {"company": r["company"] or "Sem empresa", **{c: 0 for c in COUNT_CATEGORIES}, "total": 0})
         comp[r["category"]] += 1
         comp["total"] += 1
         if r["confirmed_at"]:
@@ -340,7 +340,7 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
     totals.update(db.meat_counts(rows))
 
     parts = [f"{timeutil.short_date(start)} a {timeutil.short_date(end)}"]
-    if category in CATEGORIES:
+    if category in COUNT_CATEGORIES:
         parts.append(CATEGORY_LABELS[category])
     if company in config.COMPANIES:
         parts.append(company)
@@ -353,7 +353,7 @@ def _meal_list(dfrom: str, dto: str, category: str, user_id: int | None, status:
         "per_day": list(per_day.values()),
         "per_dish": [{"category": c, "kind": kd, "label": dish_label(c, kd), "dish_name": n, "count": k}
                      for (c, kd, n), k in sorted(per_dish.items(), key=lambda x: (
-                         CATEGORIES.index(x[0][0]) if x[0][0] in CATEGORIES else 99, x[0][1] != "vermelha", -x[1]))],
+                         COUNT_CATEGORIES.index(x[0][0]) if x[0][0] in COUNT_CATEGORIES else 99, x[0][1] != "vermelha", -x[1]))],
         "per_company": sorted(per_company.values(), key=lambda c: (
             config.COMPANIES.index(c["company"]) if c["company"] in config.COMPANIES else 99, c["company"])),
         "totals": {**totals, "total": len(rows), "confirmed": confirmed},
@@ -418,7 +418,7 @@ def meals_email(request: Request, _: bool = Depends(require_sysadmin)):
         sent = mailer.send(
             subject=f"[Refeitório] Lista de refeições — {data['label']}",
             body=(f"Lista de refeições: {data['label']}\n\n"
-                  + "".join(f"{CATEGORY_LABELS[c]}: {t[c]}\n" for c in CATEGORIES)
+                  + "".join(f"{CATEGORY_LABELS[c]}: {t[c]}\n" for c in COUNT_CATEGORIES if c in CATEGORIES or t[c])
                   + f"Total: {t['total']} (confirmadas: {t['confirmed']})\n\n"
                   "Seguem em anexo o PDF e a folha de cálculo (CSV).\n— Grupo Nova Imagem Refeitório"),
             attachments=[(name + ".pdf", pdf), (name + ".csv", _csv_bytes(data))], kind="reports")
@@ -439,11 +439,13 @@ def print_list(request: Request):
     data = _meal_list(**_list_args(request))
     e = html.escape
     t = data["totals"]
+    day_cats = db.count_columns(data["per_day"])
+    comp_cats = db.count_columns(data["per_company"])
     day_rows = "".join(
         f"<tr><td>{timeutil.short_date(date.fromisoformat(d['meal_date']))}</td>"
-        + "".join(f"<td>{d[c]}</td>" for c in CATEGORIES) + f"<td><b>{d['total']}</b></td>"
+        + "".join(f"<td>{d[c]}</td>" for c in day_cats) + f"<td><b>{d['total']}</b></td>"
         f"<td>{d['confirmed']}</td></tr>" for d in data["per_day"]) or \
-        f"<tr><td colspan='{len(CATEGORIES) + 3}' class='empty'>Sem refeições no período.</td></tr>"
+        f"<tr><td colspan='{len(day_cats) + 3}' class='empty'>Sem refeições no período.</td></tr>"
     detail = "".join(
         f"<tr><td>{timeutil.short_date(date.fromisoformat(r['meal_date']))}</td><td>{e(r['user_name'])}</td><td>{e(r['company'] or '—')}</td>"
         f"<td><span class='cat {r['category']}'>{dish_label(r['category'], r.get('kind', ''))}</span></td>"
@@ -451,13 +453,14 @@ def print_list(request: Request):
         for r in data["rows"]) or "<tr><td colspan='6' class='empty'>Sem refeições no período.</td></tr>"
     dishes = "".join(f"<li><span class='cat {d['category']}'>{dish_label(d['category'], d.get('kind', ''))}</span> "
                      f"{d['count']} × {e(d['dish_name'])}</li>" for d in data["per_dish"]) or "<li>—</li>"
-    companies = "".join(f"<tr><td>{e(c['company'])}</td>" + "".join(f"<td>{c[k]}</td>" for k in CATEGORIES)
+    companies = "".join(f"<tr><td>{e(c['company'])}</td>" + "".join(f"<td>{c[k]}</td>" for k in comp_cats)
                         + f"<td><b>{c['total']}</b></td></tr>" for c in data["per_company"]) \
-        or f"<tr><td colspan='{len(CATEGORIES) + 2}' class='empty'>—</td></tr>"
-    cat_th = "".join(f"<th>{CATEGORY_LABELS[c]}</th>" for c in CATEGORIES)
+        or f"<tr><td colspan='{len(comp_cats) + 2}' class='empty'>—</td></tr>"
+    cat_th = "".join(f"<th>{db.COLUMN_LABELS[c]}</th>" for c in day_cats)
+    comp_th = "".join(f"<th>{db.COLUMN_LABELS[c]}</th>" for c in comp_cats)
     boxes = ("".join(f"<div class='box {css}'><span>{label}</span><b>{t.get(key, 0)}</b>"
                      + (f"<small>{db.box_note(t, key)}</small>" if db.box_note(t, key) else "") + "</div>"
-                     for key, label, css in db.BOXES)
+                     for key, label, css in db.boxes_for(t))
              + f"<div class='box total'><span>Total</span><b>{t['total']}</b></div>")
     qs = urlencode({k: v for k, v in request.query_params.items()})
     page = f"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8">
@@ -475,7 +478,7 @@ def print_list(request: Request):
 <tbody>{day_rows}</tbody></table>
 <h2>Totais por prato</h2><ul class="dishlist">{dishes}</ul>
 <h2>Por empresa</h2>
-<table><thead><tr><th>Empresa</th>{cat_th}<th>Total</th></tr></thead><tbody>{companies}</tbody></table>
+<table><thead><tr><th>Empresa</th>{comp_th}<th>Total</th></tr></thead><tbody>{companies}</tbody></table>
 <h2>Detalhe</h2>
 <table><thead><tr><th>Data</th><th>Nome</th><th>Empresa</th><th>Categoria</th><th>Prato</th><th>Presença</th></tr></thead>
 <tbody>{detail}</tbody></table>

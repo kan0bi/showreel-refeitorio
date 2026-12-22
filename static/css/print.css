@@ -51,3 +51,6 @@ footer { margin-top: 18px; color: #6e727c; font-size: 8.5pt; border-top: 1px sol
 }
 
 .box small { display: block; font-size: 8pt; font-weight: 600; opacity: .95; margin-top: 2px; }
+/* «Sem escolha»: confirmado no próprio dia, sem reserva (fica com o que houver) */
+.box.sem_escolha { background: #646a76; } .cat.sem_escolha { color: #646a76; } .dish.sem_escolha h3 { color: #646a76; }
+.group.sem_escolha h3 { background: #646a76; }

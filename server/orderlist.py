@@ -12,7 +12,7 @@ import logging
 from datetime import date, timedelta
 
 from . import config, db, mailer, pdfs, settings, timeutil
-from .db import CATEGORIES, CATEGORY_LABELS, dish_label
+from .db import CATEGORIES, CATEGORY_LABELS, COUNT_CATEGORIES, dish_label
 
 log = logging.getLogger("refeitorio.lista")
 
@@ -32,10 +32,10 @@ def build(meal_date: str) -> dict:
         d["count"] += 1
         d["people"].append({"name": o["user_name"], "company": o["company"] or "—"})
         comp = o["company"] or "Sem empresa"
-        c = companies.setdefault(comp, {"company": comp, **{k: 0 for k in CATEGORIES}, "total": 0})
+        c = companies.setdefault(comp, {"company": comp, **{k: 0 for k in COUNT_CATEGORIES}, "total": 0})
         c[o["category"]] += 1
         c["total"] += 1
-    order_cat = {c: i for i, c in enumerate(CATEGORIES)}
+    order_cat = {c: i for i, c in enumerate(COUNT_CATEGORIES)}
     company_order = {c: i for i, c in enumerate(config.COMPANIES)}
     dl = timeutil.deadline_for(meal)
     return {
@@ -73,7 +73,7 @@ def send(meal_date: str, automatic: bool = False) -> tuple[str, list[str]]:
     t = data["totals"]
     lines = "\n".join(f"  {d['count']:>3} x {dish_label(d['category'], d.get('kind', '')):<6} {d['dish_name']}"
                       for d in data["dishes"])
-    counts = "   ".join(f"{CATEGORY_LABELS[c]}: {t[c]}" for c in CATEGORIES)
+    counts = "   ".join(f"{CATEGORY_LABELS[c]}: {t[c]}" for c in COUNT_CATEGORIES if c in CATEGORIES or t[c])
     comps = "\n".join(f"  {c['company']}: {c['total']}" for c in data["companies"])
     meal = date.fromisoformat(meal_date)
     sent = mailer.send(

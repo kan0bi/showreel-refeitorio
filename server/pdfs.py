@@ -9,13 +9,14 @@ from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
 from . import config, db, timeutil
-from .db import CATEGORIES, CATEGORY_LABELS, dish_label
+from .db import CATEGORIES, CATEGORY_LABELS, COUNT_CATEGORIES, NO_CHOICE, dish_label
 
 DARK = (17, 19, 24)
 ACCENT = (245, 183, 0)
 GREY = (110, 114, 124)
 LIGHT = (243, 244, 246)
-CAT_COLORS = {"carne": (192, 57, 43), "peixe": (31, 111, 178), "vegan": (46, 139, 87), "dieta": (142, 68, 173)}
+CAT_COLORS = {"carne": (192, 57, 43), "peixe": (31, 111, 178), "vegan": (46, 139, 87), "dieta": (142, 68, 173),
+              NO_CHOICE: (100, 106, 118)}
 # cores das caixas de totais (a carne branca tem cor própria)
 BOX_COLORS = {**CAT_COLORS, "carne_branca": (217, 119, 6)}
 
@@ -27,7 +28,7 @@ _REPLACEMENTS = {
 
 def _total_boxes(pdf: FPDF, tot: dict, total: int, height: float = 20) -> None:
     """Caixas coloridas: Carne vermelha, Carne branca, Peixe, Vegan, Dieta e Total (largura útil de 180 mm)."""
-    items = [(label, tot.get(key, 0), BOX_COLORS[css], db.box_note(tot, key)) for key, label, css in db.BOXES]
+    items = [(label, tot.get(key, 0), BOX_COLORS[css], db.box_note(tot, key)) for key, label, css in db.boxes_for(tot)]
     items.append(("Total", total, DARK, ""))
     gap = 3
     w = (180 - gap * (len(items) - 1)) / len(items)
@@ -240,7 +241,7 @@ def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
     meal = date.fromisoformat(meal_date)
     confirmed = [o for o in orders if o["confirmed_at"]]
     pending = [o for o in orders if not o["confirmed_at"]]
-    counts = {c: sum(1 for o in confirmed if o["category"] == c) for c in CATEGORIES}
+    counts = {c: sum(1 for o in confirmed if o["category"] == c) for c in COUNT_CATEGORIES}
 
     pdf = BrandedPDF("Relatório de almoços confirmados")
     pdf.alias_nb_pages()
@@ -298,7 +299,9 @@ def confirmations_pdf(meal_date: str, orders: list[dict]) -> bytes:
     pdf.set_text_color(*DARK)
     pdf.cell(0, 8, t("Totais por categoria e prato"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.set_font("Helvetica", "", 10)
-    for c in CATEGORIES:
+    for c in COUNT_CATEGORIES:
+        if c == NO_CHOICE and not counts[c]:
+            continue
         per_dish: dict[str, int] = {}
         for o in confirmed:
             if o["category"] == c:
@@ -357,7 +360,9 @@ def meals_list_pdf(data: dict) -> bytes:
     pdf.set_font("Helvetica", "B", 12)
     pdf.set_text_color(*DARK)
     pdf.cell(0, 8, t("Resumo por dia"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    day_cols = [("Data", 40)] + [(CATEGORY_LABELS[c], 22) for c in CATEGORIES] + [("Total", 22), ("Confirmadas", 30)]
+    day_cats = db.count_columns(data["per_day"])
+    cw = round(110 / (len(day_cats) + 1), 2)
+    day_cols = [("Data", 40)] + [(db.COLUMN_LABELS[c], cw) for c in day_cats] + [("Total", cw), ("Confirmadas", 30)]
     header_row(day_cols)
     if not data["per_day"]:
         pdf.cell(180, 8, t("Sem refeições no período."), border="B", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -369,8 +374,8 @@ def meals_list_pdf(data: dict) -> bytes:
         pdf.set_fill_color(*LIGHT)
         day = date.fromisoformat(d["meal_date"])
         pdf.cell(40, 7, t(f"{timeutil.short_date(day)} ({timeutil.WEEKDAYS[day.weekday()][:3]})"), fill=fill, new_x=XPos.RIGHT)
-        for key in (*CATEGORIES, "total", "confirmed"):
-            pdf.cell(22 if key != "confirmed" else 30, 7, str(d[key]), fill=fill, new_x=XPos.RIGHT)
+        for key in (*day_cats, "total", "confirmed"):
+            pdf.cell(cw if key != "confirmed" else 30, 7, str(d.get(key, 0)), fill=fill, new_x=XPos.RIGHT)
         pdf.ln(7)
 
     # Totais por prato
@@ -392,14 +397,16 @@ def meals_list_pdf(data: dict) -> bytes:
         pdf.set_font("Helvetica", "B", 12)
         pdf.set_text_color(*DARK)
         pdf.cell(0, 8, t("Por empresa"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        comp_cols = [("Empresa", 55)] + [(CATEGORY_LABELS[c], 25) for c in CATEGORIES] + [("Total", 25)]
+        comp_cats = db.count_columns(data["per_company"])
+        ccw = round(125 / (len(comp_cats) + 1), 2)
+        comp_cols = [("Empresa", 55)] + [(db.COLUMN_LABELS[c], ccw) for c in comp_cats] + [("Total", ccw)]
         header_row(comp_cols)
         for i, c in enumerate(data["per_company"]):
             fill = i % 2 == 1
             pdf.set_fill_color(*LIGHT)
             pdf.cell(55, 7, _clip(pdf, c["company"], 53), fill=fill, new_x=XPos.RIGHT)
-            for k in (*CATEGORIES, "total"):
-                pdf.cell(25, 7, str(c[k]), fill=fill, new_x=XPos.RIGHT)
+            for k in (*comp_cats, "total"):
+                pdf.cell(ccw, 7, str(c.get(k, 0)), fill=fill, new_x=XPos.RIGHT)
             pdf.ln(7)
 
     # Detalhe
@@ -481,16 +488,18 @@ def orders_list_pdf(data: dict, mono: bool = False) -> bytes:
 
     # 2. Por empresa
     section("2. Por empresa")
-    cols = [("Empresa", 55)] + [(CATEGORY_LABELS[c], 25) for c in CATEGORIES] + [("Total", 25)]
+    comp_cats = db.count_columns(data["companies"])
+    ccw = round(125 / (len(comp_cats) + 1), 2)
+    cols = [("Empresa", 55)] + [(db.COLUMN_LABELS[c], ccw) for c in comp_cats] + [("Total", ccw)]
     header_row(cols)
     for i, c in enumerate(data["companies"]):
         fill = i % 2 == 1
         pdf.set_fill_color(*LIGHT)
         pdf.cell(55, 7, _clip(pdf, c["company"], 53), fill=fill, new_x=XPos.RIGHT)
-        for k in CATEGORIES:
-            pdf.cell(25, 7, str(c[k]), fill=fill, new_x=XPos.RIGHT)
+        for k in comp_cats:
+            pdf.cell(ccw, 7, str(c.get(k, 0)), fill=fill, new_x=XPos.RIGHT)
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(25, 7, str(c["total"]), fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.cell(ccw, 7, str(c["total"]), fill=fill, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_font("Helvetica", "", 10)
     if not data["companies"]:
         pdf.cell(180, 7, "-", border="B", new_x=XPos.LMARGIN, new_y=YPos.NEXT)

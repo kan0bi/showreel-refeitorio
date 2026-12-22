@@ -205,3 +205,15 @@ table.data th { text-transform: none; letter-spacing: 0; font-size: .86rem; font
 @media (max-width: 560px) {
   .repeat-list li { flex-direction: column; align-items: stretch; }
 }
+
+/* «Sem escolha»: quem não reservou confirma no próprio dia e fica com o que houver */
+:root { --sem-escolha: #646a76; }
+.c-sem_escolha { color: var(--sem-escolha); }
+.stat.sem_escolha { background: var(--sem-escolha); }
+.dot.sem_escolha { background: var(--sem-escolha); }
+.ol-group.sem_escolha .ol-head { background: var(--sem-escolha); }
+.sem-escolha { margin-top: 12px; border: 2px dashed #c8ccd3; border-radius: 14px; padding: 14px; background: #f7f8fa; }
+.sem-escolha p { margin: 0 0 12px; line-height: 1.45; }
+@media (min-width: 720px) {
+  .stats:has(.stat.sem_escolha) { grid-template-columns: repeat(7, 1fr); }
+}

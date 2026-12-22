@@ -566,6 +566,7 @@ def overview(user: dict = Depends(require_user)):
                 "my_guests": _guests_for(conn, user["id"], r["meal_date"]),
             })
         today_guests = _guests_for(conn, user["id"], today.isoformat())
+        today_menu = bool(conn.execute("SELECT 1 FROM menus WHERE meal_date = ?", (today.isoformat(),)).fetchone())
     nxt = timeutil.next_meal_day(today)
     return {
         "user": user,
@@ -576,6 +577,8 @@ def overview(user: dict = Depends(require_user)):
         "today_no_meal": timeutil.no_meal_reason(today),
         "today_order": today_order,
         "today_guests": today_guests,
+        # sem reserva, num dia com almoço e ementa: pode confirmar «Sem escolha»
+        "today_no_choice": bool(not today_order and today_menu and timeutil.is_meal_day(today)),
         # próximo dia com almoço (salta fins de semana e feriados)
         "tomorrow": nxt.isoformat(),
         "tomorrow_long": timeutil.long_date(nxt),
@@ -878,6 +881,32 @@ def checkin(user: dict = Depends(require_user)):
     return {"ok": True, "order": order, "guests": guests, "message": message}
 
 
+@app.post("/api/checkin/sem-escolha")
+def checkin_no_choice(user: dict = Depends(require_user)):
+    """Quem não reservou até ao prazo pode confirmar o almoço no próprio dia, «Sem escolha»:
+    fica sujeito aos pratos que houver disponíveis na cozinha."""
+    today = timeutil.today()
+    now_iso = timeutil.iso_now()
+    if not timeutil.is_meal_day(today):
+        raise HTTPException(400, f"{timeutil.no_meal_reason(today)} Não há almoços hoje.")
+    with db.session() as conn:
+        if not conn.execute("SELECT 1 FROM menus WHERE meal_date = ?", (today.isoformat(),)).fetchone():
+            raise HTTPException(400, "A cozinha ainda não publicou a ementa de hoje.")
+        if _order_for(conn, user["id"], today.isoformat()):
+            raise HTTPException(409, "Já tem almoço para hoje.")
+        conn.execute(
+            "INSERT INTO orders (user_id, meal_date, dish_id, category, dish_kind, dish_name, created_at, updated_at, "
+            "confirmed_at, email_status) VALUES (?,?,NULL,?,'',?,?,?,?, 'sem_email')",
+            (user["id"], today.isoformat(), db.NO_CHOICE, db.NO_CHOICE_LABEL, now_iso, now_iso, now_iso))
+        order = _order_for(conn, user["id"], today.isoformat())
+        # convidados de hoje (se houver) ficam confirmados com quem os convidou
+        conn.execute("UPDATE guest_orders SET confirmed_at = ? WHERE host_user_id = ? AND meal_date = ? "
+                     "AND confirmed_at IS NULL", (now_iso, user["id"], today.isoformat()))
+    log.info("Almoço «Sem escolha» confirmado: %s (%s).", user["name"], today.isoformat())
+    return {"ok": True, "order": order,
+            "message": "Almoço confirmado sem escolha: fica com o que houver disponível. Bom apetite!"}
+
+
 @app.get("/api/me/orders/{meal_date}/pdf")
 def my_order_pdf(meal_date: str, user: dict = Depends(require_user)):
     meal = _parse_date(meal_date)
@@ -1077,7 +1106,7 @@ def report_email(meal_date: str, _: bool = Depends(require_admin)):
         sent_to = mailer.send(
             subject=f"[Refeitório] Almoços confirmados — {timeutil.short_date(meal)} ({totals['total']})",
             body=(f"Relatório de almoços confirmados de {timeutil.long_date(meal)}.\n\n"
-                  + "".join(f"{CATEGORY_LABELS[c]}: {totals[c]}\n" for c in CATEGORIES)
+                  + "".join(f"{CATEGORY_LABELS[c]}: {totals[c]}\n" for c in db.COUNT_CATEGORIES if c in CATEGORIES or totals[c])
                   + f"Total: {totals['total']}\n\nSegue o PDF em anexo.\n— Grupo Nova Imagem Refeitório"),
             attachments=[(filename, data)], kind="reports",
         )
@@ -1089,8 +1118,11 @@ def report_email(meal_date: str, _: bool = Depends(require_admin)):
 @app.post("/api/admin/orders/{order_id}/resend")
 def resend_order(order_id: int, _: bool = Depends(require_admin)):
     with db.session() as conn:
-        if not _full_order(conn, order_id):
+        found = _full_order(conn, order_id)
+        if not found:
             raise HTTPException(404, "Pedido não encontrado.")
+        if found["category"] == db.NO_CHOICE:
+            raise HTTPException(400, "Os almoços «Sem escolha» são confirmados no próprio dia e não enviam email.")
     process_order_email(order_id, "Reenvio de pedido")
     with db.session() as conn:
         order = _full_order(conn, order_id)
@@ -1176,12 +1208,12 @@ def _total_boxes(t: dict) -> str:
     """Caixas de totais das páginas de impressão (uma por categoria + total)."""
     return ("".join(f"<div class='box {css}'><span>{label}</span><b>{t.get(key, 0)}</b>"
                     + (f"<small>{db.box_note(t, key)}</small>" if db.box_note(t, key) else "") + "</div>"
-                    for key, label, css in db.BOXES)
+                    for key, label, css in db.boxes_for(t))
             + f"<div class='box total'><span>Total</span><b>{t.get('total', 0)}</b></div>")
 
 
-def _cat_headers() -> str:
-    return "".join(f"<th>{CATEGORY_LABELS[c]}</th>" for c in CATEGORIES)
+def _cat_headers(cats=CATEGORIES) -> str:
+    return "".join(f"<th>{db.COLUMN_LABELS[c]}</th>" for c in cats)
 
 
 @app.get("/cozinha/lista-pedidos", response_class=HTMLResponse)
@@ -1196,10 +1228,11 @@ def orders_list_print(request: Request, data: str = ""):
         f"<tr><td><span class='cat {x['category']}'>{dish_label(x['category'], x.get('kind', ''))}</span></td>"
         f"<td>{e(x['dish_name'])}</td><td class='qty'>{x['count']}</td></tr>" for x in d["dishes"]) \
         or "<tr><td colspan='3' class='empty'>Sem pedidos para este dia.</td></tr>"
+    comp_cats = db.count_columns(d["companies"])
     comp_rows = "".join(
-        f"<tr><td>{e(c['company'])}</td>" + "".join(f"<td>{c[k]}</td>" for k in CATEGORIES)
+        f"<tr><td>{e(c['company'])}</td>" + "".join(f"<td>{c[k]}</td>" for k in comp_cats)
         + f"<td><b>{c['total']}</b></td></tr>" for c in d["companies"]) \
-        or f"<tr><td colspan='{len(CATEGORIES) + 2}' class='empty'>—</td></tr>"
+        or f"<tr><td colspan='{len(comp_cats) + 2}' class='empty'>—</td></tr>"
     groups = "".join(
         f"<div class='group {x['category']}'><h3>{dish_label(x['category'], x.get('kind', ''))} — {e(x['dish_name'])} "
         f"<span>({x['count']})</span></h3><ul>"
@@ -1224,7 +1257,7 @@ def orders_list_print(request: Request, data: str = ""):
 <h2>1. Quantidades por prato</h2>
 <table><thead><tr><th>Categoria</th><th>Prato</th><th>Qtd.</th></tr></thead><tbody>{dish_rows}</tbody></table>
 <h2>2. Por empresa</h2>
-<table><thead><tr><th>Empresa</th>{_cat_headers()}<th>Total</th></tr></thead><tbody>{comp_rows}</tbody></table>
+<table><thead><tr><th>Empresa</th>{_cat_headers(comp_cats)}<th>Total</th></tr></thead><tbody>{comp_rows}</tbody></table>
 <h2>3. Lista nominal por prato</h2>{groups or "<p class='pending'>Sem pedidos.</p>"}
 <footer>Gerado em {timeutil.now().strftime('%d/%m/%Y %H:%M')} · Grupo Nova Imagem · Refeitório</footer></main>
 <script>window.addEventListener('load', () => setTimeout(() => window.print(), 400));</script></body></html>"""
@@ -1286,7 +1319,9 @@ def print_view(request: Request, data: str = ""):
     ) or "<tr><td colspan='6' class='empty'>Ainda não há almoços confirmados para este dia.</td></tr>"
 
     per_dish_html = ""
-    for cat in CATEGORIES:
+    for cat in db.COUNT_CATEGORIES:
+        if cat == db.NO_CHOICE and not totals[cat]:
+            continue
         counts: dict[str, int] = {}
         for o in confirmed:
             if o["category"] == cat:

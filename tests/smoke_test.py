@@ -648,6 +648,35 @@ def main():
     check(s == 200 and r["order"]["confirmed_at"], "administrador confirma o seu almoço")
     s, d = k.call("GET", f"/api/admin/day/{today.isoformat()}")
     check(d["confirmed_totals"]["dieta"] == 1, "a cozinha vê a confirmação do administrador (Dieta)")
+    # «Sem escolha»: sem reserva, confirma no próprio dia e fica com o que houver
+    from server import pdfs as _pdfs
+
+    def _day_orders(day):
+        with db.session() as conn:
+            return db.day_orders(conn, day)
+    with db.session() as conn:
+        conn.execute("DELETE FROM orders WHERE user_id = ? AND meal_date = ?", (pid, today.isoformat()))
+    check(p.call("GET", "/api/me/overview")[1]["today_no_choice"] is True, "sem reserva hoje: pode confirmar «Sem escolha»")
+    s, r = p.call("POST", "/api/checkin/sem-escolha")
+    check(s == 200 and r["order"]["category"] == "sem_escolha" and r["order"]["dish_name"] == "Sem escolha"
+          and r["order"]["confirmed_at"], "almoço confirmado «Sem escolha»")
+    ov = p.call("GET", "/api/me/overview")[1]
+    check(ov["today_order"]["category"] == "sem_escolha" and ov["today_no_choice"] is False, "o ecrã mostra a senha «Sem escolha»")
+    check(p.call("POST", "/api/checkin/sem-escolha")[0] == 409, "não se confirma «Sem escolha» duas vezes")
+    s, d = k.call("GET", f"/api/admin/day/{today.isoformat()}")
+    check(d["confirmed_totals"]["sem_escolha"] == 1 and d["confirmed_totals"]["total"] == sum(
+        d["confirmed_totals"][c] for c in db.COUNT_CATEGORIES), "a cozinha conta os almoços «Sem escolha» no total")
+    ne = [o for o in d["orders"] if o["category"] == "sem_escolha"][0]
+    check(k.call("POST", f"/api/admin/orders/{ne['id']}/resend")[0] == 400, "«Sem escolha» não envia email à cozinha")
+    lst = orderlist.build(today.isoformat())
+    check(lst["totals"]["sem_escolha"] == 1 and any(c.get("sem_escolha") for c in lst["companies"]),
+          "lista do dia: «Sem escolha» por empresa")
+    check(orderlist.pdf(today.isoformat())[0].startswith(b"%PDF") and orderlist.pdf(today.isoformat(), mono=True)[0].startswith(b"%PDF"),
+          "PDF da lista com «Sem escolha»")
+    check(_pdfs.confirmations_pdf(today.isoformat(), _day_orders(today.isoformat())).startswith(b"%PDF"), "relatório de confirmados com «Sem escolha»")
+    s, ml = p.call("GET", f"/api/sys/meals?de={today.isoformat()}&ate={today.isoformat()}")
+    check(s == 200 and ml["totals"]["sem_escolha"] == 1, "lista de refeições da Administração com «Sem escolha»")
+    check(p.call("GET", f"/api/sys/meals/pdf?de={today.isoformat()}&ate={today.isoformat()}")[0] == 200, "PDF da lista de refeições com «Sem escolha»")
     check(Client(base).call("GET", "/api/me/overview")[0] == 401, "sem sessão continua sem acesso")
     with db.session() as conn:
         conn.execute("UPDATE users SET active = 0 WHERE id = ?", (pid,))

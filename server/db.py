@@ -12,7 +12,12 @@ from . import config
 log = logging.getLogger("refeitorio.db")
 
 CATEGORIES = ("carne", "peixe", "vegan", "dieta")
-CATEGORY_LABELS = {"carne": "Carne", "peixe": "Peixe", "vegan": "Vegan", "dieta": "Dieta"}
+# «Sem escolha»: quem não reservou até ao prazo confirma o almoço no próprio dia e come o que houver
+NO_CHOICE = "sem_escolha"
+NO_CHOICE_LABEL = "Sem escolha"
+# categorias que se contam nas listas e nos totais (as da ementa + «Sem escolha»)
+COUNT_CATEGORIES = CATEGORIES + (NO_CHOICE,)
+CATEGORY_LABELS = {"carne": "Carne", "peixe": "Peixe", "vegan": "Vegan", "dieta": "Dieta", NO_CHOICE: NO_CHOICE_LABEL}
 # Estrutura da ementa de cada dia: 2 pratos de carne (1 de carne vermelha + 1 de carne branca),
 # 1 de peixe, 1 vegan e 1 de dieta
 CATEGORY_LIMITS = {"carne": 2, "peixe": 1, "vegan": 1, "dieta": 1}
@@ -29,7 +34,7 @@ def dish_label(category: str, kind: str = "") -> str:
 
 
 # Ordem das categorias nas consultas SQL (ORDER BY ... )
-CATEGORY_ORDER_SQL = "CASE {col} WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 WHEN 'vegan' THEN 2 WHEN 'dieta' THEN 3 ELSE 9 END"
+CATEGORY_ORDER_SQL = "CASE {col} WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 WHEN 'vegan' THEN 2 WHEN 'dieta' THEN 3 WHEN 'sem_escolha' THEN 4 ELSE 9 END"
 # Versão do esquema da base de dados (PRAGMA user_version). Aumentar sempre que houver uma migração nova.
 SCHEMA_VERSION = 6
 
@@ -340,7 +345,23 @@ def meat_counts(orders) -> dict:
 
 # Caixas coloridas dos totais: a Carne divide-se em duas caixas (vermelha e branca)
 BOXES = (("carne_vermelha", "Carne vermelha", "carne"), ("carne_branca", "Carne branca", "carne_branca"),
-         ("peixe", "Peixe", "peixe"), ("vegan", "Vegan", "vegan"), ("dieta", "Dieta", "dieta"))
+         ("peixe", "Peixe", "peixe"), ("vegan", "Vegan", "vegan"), ("dieta", "Dieta", "dieta"),
+         (NO_CHOICE, NO_CHOICE_LABEL, NO_CHOICE))
+# caixas que só aparecem quando têm refeições (ex.: «Sem escolha», que só existe no próprio dia)
+OPTIONAL_BOXES = (NO_CHOICE,)
+
+
+def count_columns(rows) -> tuple:
+    """Colunas das tabelas por categoria: a de «Sem escolha» só aparece quando há alguma."""
+    return COUNT_CATEGORIES if any(r.get(NO_CHOICE) for r in rows) else CATEGORIES
+
+
+# título curto para as colunas das tabelas
+COLUMN_LABELS = {**CATEGORY_LABELS, NO_CHOICE: "S/ escolha"}
+
+
+def boxes_for(t: dict) -> tuple:
+    return tuple(b for b in BOXES if b[0] not in OPTIONAL_BOXES or t.get(b[0]))
 
 
 def box_note(t: dict, key: str) -> str:
@@ -351,7 +372,7 @@ def box_note(t: dict, key: str) -> str:
 
 
 def totals(orders: list[dict], only_confirmed: bool) -> dict:
-    result = {c: 0 for c in CATEGORIES}
+    result = {c: 0 for c in COUNT_CATEGORIES}
     counted = []
     for o in orders:
         if only_confirmed and not o["confirmed_at"]:
@@ -359,6 +380,6 @@ def totals(orders: list[dict], only_confirmed: bool) -> dict:
         if o["category"] in result:
             result[o["category"]] += 1
             counted.append(o)
-    result["total"] = sum(result[c] for c in CATEGORIES)
+    result["total"] = sum(result[c] for c in COUNT_CATEGORIES)
     result.update(meat_counts(counted))
     return result

@@ -3,7 +3,7 @@
   "use strict";
 
   const CATS = ["carne", "peixe", "vegan", "dieta"];
-  const CAT_LABEL = { carne: "Carne", peixe: "Peixe", vegan: "Vegan", dieta: "Dieta" };
+  const CAT_LABEL = { carne: "Carne", peixe: "Peixe", vegan: "Vegan", dieta: "Dieta", sem_escolha: "Sem escolha" };
   const CAT_ICON = { carne: "🥩", peixe: "🐟", vegan: "🥦", dieta: "🥗" };
   // Estrutura da ementa de cada dia: 2 pratos de carne, 1 de peixe, 1 vegan e 1 de dieta
   const CAT_MAX = { carne: 2, peixe: 1, vegan: 1, dieta: 1 };
@@ -410,24 +410,35 @@
         <div class="senha ${t.confirmed_at ? "is-stamped" : ""}">
           <div class="senha-corpo">
             <span class="senha-cat"><i class="dot ${t.category === "carne" && t.kind === "branca" ? "carne_branca" : t.category}"></i>${catLabel(t.category, t.kind)}</span>
-            <div class="senha-prato">${h(t.dish_name)}</div>
+            <div class="senha-prato">${t.category === "sem_escolha" ? "O que houver disponível" : h(t.dish_name)}</div>
             ${t.confirmed_at ? `<div class="carimbo" aria-hidden="true">Confirmado<small>${timeOf(t.confirmed_at)}</small></div>` : ""}
           </div>
           <div class="senha-talao">${stub}</div>
         </div>`;
-    if (t && t.confirmed_at) {
+    const noChoiceBox = `
+        <div class="sem-escolha">
+          <p><b>Não reservou almoço para hoje.</b> Pode confirmar na mesma, <b>sem escolha</b>:
+            fica com o que houver disponível na cozinha.</p>
+          <button class="btn btn-hero btn-block" id="checkin-sem-escolha">Confirmar almoço sem escolha</button>
+        </div>`;
+    if (t && t.category === "sem_escolha") {
+      todayInner = senha(`<p class="senha-nota">Almoço sem reserva, confirmado às ${timeOf(t.confirmed_at)}. Bom apetite!</p>`);
+    } else if (t && t.confirmed_at) {
       todayInner = senha(`<p class="senha-nota">Presença registada às ${timeOf(t.confirmed_at)}. Bom apetite!</p>`);
     } else if (t) {
       todayInner = senha(`<button class="btn btn-hero btn-block" id="checkin">Confirmar o meu almoço</button>
           <p class="senha-nota">Carregue quando estiver no refeitório.</p>`);
     } else if (tg.length && tg.some((g) => !g.confirmed_at)) {
       todayInner = `<p class="muted" style="margin-top:10px">Não tem reserva própria para hoje.</p>
-        <button class="btn btn-hero btn-block" id="checkin"><span class="ico">👥</span> CONFIRMAR ALMOÇO DOS CONVIDADOS</button>`;
+        <button class="btn btn-hero btn-block" id="checkin"><span class="ico">👥</span> CONFIRMAR ALMOÇO DOS CONVIDADOS</button>
+        ${ov.today_no_choice ? noChoiceBox : ""}`;
     } else if (tg.length) {
-      todayInner = `<div class="confirmed-big">✅ Almoço dos convidados confirmado</div>`;
+      todayInner = `<div class="confirmed-big">✅ Almoço dos convidados confirmado</div>${ov.today_no_choice ? noChoiceBox : ""}`;
     } else if (ov.today_meal_day === false) {
       todayInner = `<p class="muted" style="margin-top:10px">🗓️ ${h(ov.today_no_meal)}</p>
         <p class="small muted">Há almoços de segunda a sexta-feira, exceto feriados.</p>`;
+    } else if (ov.today_no_choice) {
+      todayInner = noChoiceBox;
     } else {
       todayInner = `<p class="muted" style="margin-top:10px">Não tem reserva de almoço para hoje.</p>
         <p class="small muted">As reservas são feitas até às ${deadlineText()}.</p>`;
@@ -475,6 +486,16 @@
       catch (e) { toast(e.message, "err"); }
     };
 
+    const noChoiceBtn = document.getElementById("checkin-sem-escolha");
+    if (noChoiceBtn) noChoiceBtn.onclick = async () => {
+      if (!confirm("Confirmar o almoço de hoje sem escolha?\nFica com o prato que houver disponível na cozinha.")) return;
+      setBusy(noChoiceBtn, true, "A confirmar…");
+      try {
+        const r = await api("POST", "/api/checkin/sem-escolha");
+        toast(r.message, "ok");
+        renderUserHome(true);
+      } catch (e) { toast(e.message, "err"); setBusy(noChoiceBtn, false); }
+    };
     const checkinBtn = document.getElementById("checkin");
     if (checkinBtn) checkinBtn.onclick = async () => {
       setBusy(checkinBtn, true, "A confirmar…");
@@ -612,18 +633,25 @@
     (views[tab] || kitchenConfirmed)(params);
   }
 
-  const catTh = () => CATS.map((c) => `<th>${CAT_LABEL[c]}</th>`).join("");
-  const catTd = (row) => CATS.map((c) => `<td>${row[c] || 0}</td>`).join("");
+  // colunas por categoria; «Sem escolha» só quando há alguma nas linhas da tabela
+  const countCats = (rows) => ((rows || []).some((r) => r.sem_escolha) ? [...CATS, "sem_escolha"] : CATS);
+  const catTh = (rows) => countCats(rows).map((c) => `<th>${c === "sem_escolha" ? "S/ escolha" : CAT_LABEL[c]}</th>`).join("");
+  const catTd = (row, rows) => countCats(rows).map((c) => `<td>${row[c] || 0}</td>`).join("");
 
   // Caixas coloridas dos totais: a Carne tem duas caixas (carne vermelha e carne branca)
   const BOXES = [["carne_vermelha", "Carne vermelha", "carne"], ["carne_branca", "Carne branca", "carne_branca"],
-    ["peixe", "Peixe", "peixe"], ["vegan", "Vegan", "vegan"], ["dieta", "Dieta", "dieta"]];
+    ["peixe", "Peixe", "peixe"], ["vegan", "Vegan", "vegan"], ["dieta", "Dieta", "dieta"], ["sem_escolha", "Sem escolha", "sem_escolha"]];
   const boxNote = (t, key) => (key === "carne_vermelha" && t && t.carne_outros
     ? `<small class="box-note">+ ${t.carne_outros} de carne sem tipo (ementas antigas)</small>` : "");
 
+  // «Sem escolha» já diz tudo: não repete a categoria e o prato
+  const dishLine = (o) => (o.category === "sem_escolha" ? "Sem escolha · o que houver disponível" : `${catLabel(o.category, o.kind)} · ${h(o.dish_name)}`);
+  // a caixa «Sem escolha» só aparece quando há almoços sem escolha
+  const boxesFor = (...totals) => BOXES.filter(([k]) => k !== "sem_escolha" || totals.some((x) => x && x[k]));
+
   function statsHtml(confirmed, reserved, showOf) {
     return `<div class="stats">
-      ${BOXES.map(([k, label, css]) => `<div class="stat ${css}"><span>${label}</span><b>${confirmed[k] || 0}</b>${showOf ? `<small>de ${reserved[k] || 0} reservas</small>` : ""}${boxNote(confirmed, k)}</div>`).join("")}
+      ${boxesFor(confirmed, reserved).map(([k, label, css]) => `<div class="stat ${css}"><span>${label}</span><b>${confirmed[k] || 0}</b>${showOf ? `<small>${k === "sem_escolha" ? "sem reserva" : `de ${reserved[k] || 0} reservas`}</small>` : ""}${boxNote(confirmed, k)}</div>`).join("")}
       <div class="stat total"><span>Total</span><b>${confirmed.total}</b>${showOf ? `<small>de ${reserved.total} reservas</small>` : ""}</div>
     </div>`;
   }
@@ -677,11 +705,11 @@
       const pend = d.orders.filter((o) => !o.confirmed_at);
       document.getElementById("k-confirmed").innerHTML = conf.length ? conf.map((o) => `
         <li>${avatarHtml(o, "sm")}<span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
-        <div class="sub">${catLabel(o.category, o.kind)} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="tick">✓ ${timeOf(o.confirmed_at)}</span></li>`).join("")
+        <div class="sub">${dishLine(o)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="tick">✓ ${timeOf(o.confirmed_at)}</span></li>`).join("")
         : `<li class="empty" style="display:block">Ainda ninguém confirmou presença.</li>`;
       document.getElementById("k-pending").innerHTML = pend.length ? pend.map((o) => `
         <li>${avatarHtml(o, "sm")}<span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
-        <div class="sub">${catLabel(o.category, o.kind)} · ${h(o.dish_name)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="wait">a aguardar</span></li>`).join("")
+        <div class="sub">${dishLine(o)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="wait">a aguardar</span></li>`).join("")
         : `<li class="empty" style="display:block">${d.orders.length ? "Todas as reservas foram confirmadas. 🎉" : "Não há reservas para este dia."}</li>`;
       document.getElementById("k-live").textContent = `Em tempo real · atualizado às ${d.server_time.slice(11, 19)}`;
     };
@@ -758,8 +786,8 @@
               : `<li class="empty" style="display:block">Sem pedidos para este dia.</li>`}</ul>
           </section>
           <section class="card"><h2>Por empresa</h2>
-            <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th>${catTh()}<th>Total</th></tr></thead>
-            <tbody>${d.companies.length ? d.companies.map((c) => `<tr><td><b>${h(c.company)}</b></td>${catTd(c)}<td><b>${c.total}</b></td></tr>`).join("")
+            <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th>${catTh(d.companies)}<th>Total</th></tr></thead>
+            <tbody>${d.companies.length ? d.companies.map((c) => `<tr><td><b>${h(c.company)}</b></td>${catTd(c, d.companies)}<td><b>${c.total}</b></td></tr>`).join("")
               : `<tr><td colspan="${CATS.length + 2}" class="empty">—</td></tr>`}</tbody></table></div>
           </section>
         </div>
@@ -1004,6 +1032,7 @@
     pendente: ["badge-muted", "pendente"],
     erro: ["badge-closed", "erro no envio"],
     nao_configurado: ["badge-muted", "SMTP por configurar"],
+    sem_email: ["badge-muted", "sem escolha (no dia)"],
   };
 
   async function kitchenOrders(params) {
@@ -1039,7 +1068,7 @@
                 <td>${h(o.dish_name)}</td>
                 <td class="small">${dateTimeOf(o.updated_at)}</td>
                 <td>${o.is_guest ? `<span class="badge badge-muted">👥 convidado</span>` : `<span class="badge ${st[0]}" title="${h(o.email_error)}">${st[1]}</span>
-                  <button class="btn btn-light btn-sm" data-resend="${o.id}" style="margin-top:4px">Reenviar</button>`}</td>
+                  ${o.category === "sem_escolha" ? "" : `<button class="btn btn-light btn-sm" data-resend="${o.id}" style="margin-top:4px">Reenviar</button>`}`}</td>
                 <td>${o.confirmed_at ? `<span class="tick">✓ ${timeOf(o.confirmed_at)}</span>` : `<span class="wait">—</span>`}</td>
               </tr>`;
             }).join("") : `<tr><td colspan="7" class="empty">Não há reservas para este dia.</td></tr>`}</tbody>
@@ -1263,7 +1292,7 @@
           <label class="field"><span>De</span><input type="date" class="input" name="de" value="${f.de}" required></label>
           <label class="field"><span>Até</span><input type="date" class="input" name="ate" value="${f.ate}" required></label>
           <label class="field"><span>Categoria</span><select class="input" name="categoria">
-            <option value="">Todas</option>${CATS.map((c) => `<option value="${c}" ${f.categoria === c ? "selected" : ""}>${CAT_LABEL[c]}</option>`).join("")}</select></label>
+            <option value="">Todas</option>${[...CATS, "sem_escolha"].map((c) => `<option value="${c}" ${f.categoria === c ? "selected" : ""}>${CAT_LABEL[c]}</option>`).join("")}</select></label>
           <label class="field"><span>Colaborador</span><select class="input" name="utilizador" id="l-user"><option value="">Todos</option></select></label>
           <label class="field"><span>Empresa</span><select class="input" name="empresa">
             <option value="">Todas</option>${(state.session.companies || []).map((c) => `<option ${f.empresa === c ? "selected" : ""}>${h(c)}</option>`).join("")}</select></label>
@@ -1317,7 +1346,7 @@
         <section class="card">
           <div class="row"><div><div class="eyebrow">Resultado</div><h2 style="margin:0">${h(d.label)}</h2></div></div>
           <div class="stats" style="margin-top:14px">
-            ${BOXES.map(([k, label, css]) => `<div class="stat ${css}"><span>${label}</span><b>${t[k] || 0}</b>${boxNote(t, k)}</div>`).join("")}
+            ${boxesFor(t).map(([k, label, css]) => `<div class="stat ${css}"><span>${label}</span><b>${t[k] || 0}</b>${boxNote(t, k)}</div>`).join("")}
             <div class="stat total"><span>Total</span><b>${t.total}</b><small>${t.confirmed} confirmadas</small></div>
           </div>
           <div class="actions" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
@@ -1329,8 +1358,8 @@
         </section>
         <div class="kitchen-layout" style="margin-top:16px">
           <section class="card"><h2>Resumo por dia</h2>
-            <div class="table-wrap"><table class="data"><thead><tr><th>Dia</th>${catTh()}<th>Total</th><th>Confirm.</th></tr></thead>
-            <tbody>${d.per_day.length ? d.per_day.map((x) => `<tr><td>${h(cap(longDate(x.meal_date)))}</td>${catTd(x)}<td><b>${x.total}</b></td><td>${x.confirmed}</td></tr>`).join("")
+            <div class="table-wrap"><table class="data"><thead><tr><th>Dia</th>${catTh(d.per_day)}<th>Total</th><th>Confirm.</th></tr></thead>
+            <tbody>${d.per_day.length ? d.per_day.map((x) => `<tr><td>${h(cap(longDate(x.meal_date)))}</td>${catTd(x, d.per_day)}<td><b>${x.total}</b></td><td>${x.confirmed}</td></tr>`).join("")
               : `<tr><td colspan="${CATS.length + 3}" class="empty">Sem refeições neste período.</td></tr>`}</tbody></table></div>
           </section>
           <section class="card"><h2>Totais por prato</h2>
@@ -1339,8 +1368,8 @@
           </section>
         </div>
         <section class="card" style="margin-top:16px"><h2>Por empresa</h2>
-          <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th>${catTh()}<th>Total</th></tr></thead>
-          <tbody>${d.per_company.length ? d.per_company.map((c) => `<tr><td><b>${h(c.company)}</b></td>${catTd(c)}<td><b>${c.total}</b></td></tr>`).join("")
+          <div class="table-wrap"><table class="data"><thead><tr><th>Empresa</th>${catTh(d.per_company)}<th>Total</th></tr></thead>
+          <tbody>${d.per_company.length ? d.per_company.map((c) => `<tr><td><b>${h(c.company)}</b></td>${catTd(c, d.per_company)}<td><b>${c.total}</b></td></tr>`).join("")
             : `<tr><td colspan="${CATS.length + 2}" class="empty">—</td></tr>`}</tbody></table></div>
         </section>
         <section class="card" style="margin-top:16px"><h2>Detalhe (${d.rows.length})</h2>
