@@ -217,3 +217,9 @@ table.data th { text-transform: none; letter-spacing: 0; font-size: .86rem; font
 @media (min-width: 720px) {
   .stats:has(.stat.sem_escolha) { grid-template-columns: repeat(7, 1fr); }
 }
+
+/* convites no próprio dia (sem escolha) */
+.sem-escolha-nota { margin: 12px 0 0; border: 2px dashed #c8ccd3; border-radius: 12px; padding: 10px 12px; background: #f7f8fa; line-height: 1.45; font-size: .92rem; }
+.invite-form-hoje { grid-template-columns: 1.4fr 1fr; }
+.invite-form-hoje button { grid-column: 1 / -1; }
+@media (max-width: 700px) { .invite-form-hoje { grid-template-columns: 1fr; } }

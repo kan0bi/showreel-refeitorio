@@ -179,6 +179,17 @@ def orders_open(meal_date: date, at: datetime | None = None) -> bool:
     return is_meal_day(meal_date) and (at or now()) < deadline_for(meal_date)
 
 
+def same_day_guests_until(meal_date: date) -> datetime:
+    """Hora limite dos convites feitos no próprio dia (ex.: 14h30 desse dia)."""
+    return datetime.combine(meal_date, time(config.SAME_DAY_GUESTS_HOUR, config.SAME_DAY_GUESTS_MINUTE), tzinfo=TZ)
+
+
+def same_day_guests_open(meal_date: date, at: datetime | None = None) -> bool:
+    """Hoje, num dia com almoço, até à hora limite: ainda se podem convidar pessoas «Sem escolha»."""
+    at = at or now()
+    return meal_date == at.date() and is_meal_day(meal_date) and at < same_day_guests_until(meal_date)
+
+
 def iso_now() -> str:
     return now().isoformat(timespec="seconds")
 

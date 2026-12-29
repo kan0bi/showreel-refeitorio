@@ -595,7 +595,7 @@ GUESTS_PER_DAY = 10
 class GuestIn(BaseModel):
     meal_date: str
     guest_name: str
-    dish_id: int
+    dish_id: int | None = None  # no próprio dia não se escolhe: fica «Sem escolha»
     company: str = ""          # uma de config.COMPANIES (vazio = a de quem convida)
 
 
@@ -635,12 +635,30 @@ def _clean_guest_name(name: str) -> str:
     return name[:80]
 
 
-def _guest_dish(conn, meal: date, dish_id: int):
-    if not timeutil.orders_open(meal):
-        raise HTTPException(403, _deadline_message(meal))
+def _guest_window(meal: date) -> str:
+    """«normal» dentro do prazo das reservas; «hoje» para os convites do próprio dia (até às 14h30,
+    «Sem escolha»). Fora disso, recusa."""
+    if timeutil.orders_open(meal):
+        return "normal"
+    if timeutil.same_day_guests_open(meal):
+        return "hoje"
+    if meal == timeutil.today() and timeutil.is_meal_day(meal):
+        raise HTTPException(403, f"Os convites de hoje só podem ser feitos ou alterados até às {config.SAME_DAY_GUESTS_LABEL}.")
+    raise HTTPException(403, _deadline_message(meal))
+
+
+NO_CHOICE_DISH = {"id": None, "category": db.NO_CHOICE, "kind": "", "name": db.NO_CHOICE_LABEL}
+
+
+def _guest_dish(conn, meal: date, dish_id: int | None):
+    window = _guest_window(meal)
     menu = conn.execute("SELECT id FROM menus WHERE meal_date = ?", (meal.isoformat(),)).fetchone()
     if not menu:
         raise HTTPException(404, "Ainda não há ementa publicada para este dia.")
+    if window == "hoje":
+        return NO_CHOICE_DISH  # no próprio dia fica com o que houver disponível na cozinha
+    if not dish_id:
+        raise HTTPException(400, "Escolha o prato do convidado.")
     dish = conn.execute("SELECT id, category, kind, name FROM dishes WHERE id = ? AND menu_id = ?",
                         (dish_id, menu["id"])).fetchone()
     if not dish:
@@ -654,19 +672,28 @@ def my_guests(user: dict = Depends(require_inviter)):
     today = timeutil.today()
     now = timeutil.now()
     with db.session() as conn:
-        rows = conn.execute("SELECT meal_date FROM menus WHERE meal_date > ? ORDER BY meal_date LIMIT 7",
+        rows = conn.execute("SELECT meal_date FROM menus WHERE meal_date >= ? ORDER BY meal_date LIMIT 8",
                             (today.isoformat(),)).fetchall()
         upcoming = []
         for r in rows:
             meal = date.fromisoformat(r["meal_date"])
             if not timeutil.is_meal_day(meal):
                 continue
-            is_open = timeutil.orders_open(meal, now)
-            dl = timeutil.deadline_for(meal)
+            same_day = meal == today
+            if same_day:
+                # hoje: convites até às 14h30, «Sem escolha» (o que houver disponível na cozinha)
+                is_open = timeutil.same_day_guests_open(meal, now)
+                deadline_label = f"hoje às {config.SAME_DAY_GUESTS_LABEL}"
+                closed = None if is_open else f"Os convites de hoje encerraram às {config.SAME_DAY_GUESTS_LABEL}."
+            else:
+                is_open = timeutil.orders_open(meal, now)
+                dl = timeutil.deadline_for(meal)
+                deadline_label = f"{timeutil.WEEKDAYS[dl.weekday()]}, {dl.strftime('%d/%m')} às {dl.strftime('%Hh%M')}"
+                closed = None if is_open else _deadline_message(meal)
             upcoming.append({
-                "meal_date": r["meal_date"], "long_date": timeutil.long_date(meal),
-                "deadline_label": f"{timeutil.WEEKDAYS[dl.weekday()]}, {dl.strftime('%d/%m')} às {dl.strftime('%Hh%M')}",
-                "open": is_open, "closed_message": None if is_open else _deadline_message(meal),
+                "meal_date": r["meal_date"], "long_date": timeutil.long_date(meal), "same_day": same_day,
+                "deadline_label": deadline_label,
+                "open": is_open, "closed_message": closed,
                 "menu": db.menu_with_dishes(conn, r["meal_date"]),
                 "guests": _guests_for(conn, user["id"], r["meal_date"]),
             })
@@ -676,6 +703,7 @@ def my_guests(user: dict = Depends(require_inviter)):
             "WHERE host_user_id = ? ORDER BY meal_date DESC, id LIMIT 200", (user["id"],)).fetchall()
         total = conn.execute("SELECT COUNT(*) FROM guest_orders WHERE host_user_id = ?", (user["id"],)).fetchone()[0]
     return {"upcoming": upcoming, "per_day": GUESTS_PER_DAY, "total": total, "companies": list(config.COMPANIES),
+            "same_day_label": config.SAME_DAY_GUESTS_LABEL,
             "my_company": user.get("company") or "",
             "history": [{**dict(h), "label": dish_label(h["category"], h["kind"]),
                          "long_date": timeutil.long_date(date.fromisoformat(h["meal_date"]))} for h in history]}
@@ -693,16 +721,22 @@ def add_guest(body: GuestIn, user: dict = Depends(require_inviter)):
                          (user["id"], meal.isoformat())).fetchone()[0]
         if n >= GUESTS_PER_DAY:
             raise HTTPException(400, f"Máximo de {GUESTS_PER_DAY} convidados por dia.")
+        same_day = dish["category"] == db.NO_CHOICE
         gid = conn.execute(
             "INSERT INTO guest_orders (host_user_id, meal_date, guest_name, company, dish_id, category, dish_kind, "
-            "dish_name, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "dish_name, created_at, updated_at, confirmed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (user["id"], meal.isoformat(), name, company, dish["id"], dish["category"], dish["kind"], dish["name"],
-             now_iso, now_iso)).lastrowid
+             now_iso, now_iso, now_iso if same_day else None)).lastrowid
         guests = _guests_for(conn, user["id"], meal.isoformat())
-    log.info("Convidado %s acrescentado por %s para %s", name, user["email"], meal.isoformat())
-    return {"ok": True, "id": gid, "guests": guests,
-            "message": f"{name} ({company or 'sem empresa'}) convidado(a) para o almoço de "
-                       f"{timeutil.short_date(meal)}: {dish['name']}."}
+    log.info("Convidado %s acrescentado por %s para %s%s", name, user["email"], meal.isoformat(),
+             " (hoje, sem escolha)" if same_day else "")
+    if same_day:
+        msg = (f"{name} ({company or 'sem empresa'}) convidado(a) para o almoço de hoje, sem escolha: "
+               "fica com o que houver disponível na cozinha.")
+    else:
+        msg = (f"{name} ({company or 'sem empresa'}) convidado(a) para o almoço de "
+               f"{timeutil.short_date(meal)}: {dish['name']}.")
+    return {"ok": True, "id": gid, "guests": guests, "message": msg}
 
 
 @app.put("/api/guests/{guest_id}")
@@ -712,8 +746,9 @@ def update_guest(guest_id: int, body: GuestUpdateIn, user: dict = Depends(requir
         if not g:
             raise HTTPException(404, "Convidado não encontrado.")
         meal = date.fromisoformat(g["meal_date"])
-        if not timeutil.orders_open(meal):
-            raise HTTPException(403, _deadline_message(meal))
+        window = _guest_window(meal)
+        if window == "hoje" and body.dish_id is not None:
+            raise HTTPException(400, "Os convidados de hoje ficam sem escolha: com o que houver disponível na cozinha.")
         name = _clean_guest_name(body.guest_name) if body.guest_name is not None else g["guest_name"]
         company = _guest_company(body.company, user) if body.company is not None else g["company"]
         dish = _guest_dish(conn, meal, body.dish_id) if body.dish_id is not None else None
@@ -733,8 +768,7 @@ def delete_guest(guest_id: int, user: dict = Depends(require_inviter)):
         if not g:
             raise HTTPException(404, "Convidado não encontrado.")
         meal = date.fromisoformat(g["meal_date"])
-        if not timeutil.orders_open(meal):
-            raise HTTPException(403, _deadline_message(meal))
+        _guest_window(meal)
         conn.execute("DELETE FROM guest_orders WHERE id = ?", (guest_id,))
         guests = _guests_for(conn, user["id"], g["meal_date"])
     return {"ok": True, "guests": guests, "message": f"Convite de {g['guest_name']} anulado."}

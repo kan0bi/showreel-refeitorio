@@ -201,6 +201,8 @@ def main():
     check(s == 400 and "sábado" in r["detail"], "não há ementas ao sábado")
     check(k.call("PUT", f"/api/admin/menus/{(saturday + timedelta(days=1)).isoformat()}", menu)[0] == 400, "não há ementas ao domingo")
     xmas = _date(today.year if today < _date(today.year, 12, 25) else today.year + 1, 12, 25)
+    while xmas.weekday() >= 5:  # o próximo Natal que calhe num dia útil (ao fim de semana a mensagem é outra)
+        xmas = _date(xmas.year + 1, 12, 25)
     s, r = k.call("PUT", f"/api/admin/menus/{xmas.isoformat()}", menu)
     check(s == 400 and "feriado" in r["detail"] and "Natal" in r["detail"], "não há ementas nos feriados (Natal)")
     s, r = k.call("GET", f"/api/admin/menus/{xmas.isoformat()}")
@@ -677,6 +679,32 @@ def main():
     s, ml = p.call("GET", f"/api/sys/meals?de={today.isoformat()}&ate={today.isoformat()}")
     check(s == 200 and ml["totals"]["sem_escolha"] == 1, "lista de refeições da Administração com «Sem escolha»")
     check(p.call("GET", f"/api/sys/meals/pdf?de={today.isoformat()}&ate={today.isoformat()}")[0] == 200, "PDF da lista de refeições com «Sem escolha»")
+    # convites no próprio dia, até às 14h30: «Sem escolha», confirmados logo
+    import datetime as _dt
+    _clock = timeutil.now
+    timeutil.now = lambda: _dt.datetime.combine(today, _dt.time(10, 0), tzinfo=timeutil.TZ)
+    check(p.call("PUT", f"/api/sys/users/{ana_id}", {"name": ana["name"], "email": ana["email"], "role": "user",
+                                                    "active": True, "company": ana["company"], "can_invite": True})[0] == 200,
+          "convites ativos outra vez")
+    try:
+        s, g = u.call("GET", "/api/me/guests")
+        hoje = [x for x in g["upcoming"] if x["meal_date"] == today.isoformat()]
+        check(hoje and hoje[0]["same_day"] and hoje[0]["open"], "convites: hoje aparece, aberto até às 14h30")
+        s, r = u.call("POST", "/api/guests", {"meal_date": today.isoformat(), "guest_name": "Hugo Última Hora"})
+        gh = [x for x in r.get("guests", []) if x["guest_name"] == "Hugo Última Hora"]
+        check(s == 200 and gh and gh[0]["category"] == "sem_escolha" and gh[0]["confirmed_at"],
+              "convite no próprio dia fica «Sem escolha» e confirmado")
+        check(u.call("PUT", f"/api/guests/{gh[0]['id']}", {"dish_id": fish_id})[0] == 400, "convidado de hoje não escolhe prato")
+        d = k.call("GET", f"/api/admin/day/{today.isoformat()}")[1]
+        check(d["confirmed_totals"]["sem_escolha"] == 2, "a cozinha conta o convidado de hoje em «Sem escolha»")
+        timeutil.now = lambda: _dt.datetime.combine(today, _dt.time(14, 31), tzinfo=timeutil.TZ)
+        check(u.call("POST", "/api/guests", {"meal_date": today.isoformat(), "guest_name": "Tarde Demais"})[0] == 403,
+              "depois das 14h30 já não se convida para hoje")
+        check(u.call("DELETE", f"/api/guests/{gh[0]['id']}")[0] == 403, "depois das 14h30 o convite de hoje já não se anula")
+        g = u.call("GET", "/api/me/guests")[1]
+        check(not [x for x in g["upcoming"] if x["meal_date"] == today.isoformat()][0]["open"], "convites de hoje encerrados às 14h30")
+    finally:
+        timeutil.now = _clock
     check(Client(base).call("GET", "/api/me/overview")[0] == 401, "sem sessão continua sem acesso")
     with db.session() as conn:
         conn.execute("UPDATE users SET active = 0 WHERE id = ?", (pid,))
