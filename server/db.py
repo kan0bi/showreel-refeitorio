@@ -36,7 +36,7 @@ def dish_label(category: str, kind: str = "") -> str:
 # Ordem das categorias nas consultas SQL (ORDER BY ... )
 CATEGORY_ORDER_SQL = "CASE {col} WHEN 'carne' THEN 0 WHEN 'peixe' THEN 1 WHEN 'vegan' THEN 2 WHEN 'dieta' THEN 3 WHEN 'sem_escolha' THEN 4 ELSE 9 END"
 # Versão do esquema da base de dados (PRAGMA user_version). Aumentar sempre que houver uma migração nova.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -121,7 +121,29 @@ CREATE TABLE IF NOT EXISTS guest_orders (
 );
 CREATE INDEX IF NOT EXISTS idx_guest_orders_date ON guest_orders(meal_date);
 CREATE INDEX IF NOT EXISTS idx_guest_orders_host ON guest_orders(host_user_id, meal_date);
+
+-- Convites para jantar: sem escolha de prato (o que houver disponível na cozinha), registados na conta de quem convida
+CREATE TABLE IF NOT EXISTS guest_dinners (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    meal_date     TEXT    NOT NULL,
+    guest_name    TEXT    NOT NULL,
+    company       TEXT    NOT NULL DEFAULT '',
+    created_at    TEXT    NOT NULL,
+    updated_at    TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_guest_dinners_date ON guest_dinners(meal_date);
+CREATE INDEX IF NOT EXISTS idx_guest_dinners_host ON guest_dinners(host_user_id, meal_date);
 """
+
+
+def day_dinners(conn, meal_date: str) -> list[dict]:
+    """Jantares de convidados de um dia (para a cozinha), com quem convidou e a empresa."""
+    rows = conn.execute(
+        "SELECT d.id, d.meal_date, d.guest_name, COALESCE(NULLIF(d.company, ''), u.company) AS company, "
+        "u.name AS host_name, d.created_at FROM guest_dinners d JOIN users u ON u.id = d.host_user_id "
+        "WHERE d.meal_date = ? ORDER BY company, d.guest_name COLLATE NOCASE", (meal_date,)).fetchall()
+    return [dict(r) for r in rows]
 
 # Todas as refeições de um dia: as reservas dos utilizadores + as dos seus convidados.
 # Os convidados têm id negativo (para não se confundirem com as reservas normais) e o nome

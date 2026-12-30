@@ -190,6 +190,13 @@ def same_day_guests_open(meal_date: date, at: datetime | None = None) -> bool:
     return meal_date == at.date() and is_meal_day(meal_date) and at < same_day_guests_until(meal_date)
 
 
+def dinner_guests_open(meal_date: date, at: datetime | None = None) -> bool:
+    """Jantares de convidados: num dia útil (sem feriado), até à hora limite do próprio dia (14h30)."""
+    at = at or now()
+    limit = datetime.combine(meal_date, time(config.DINNER_GUESTS_HOUR, config.DINNER_GUESTS_MINUTE), tzinfo=TZ)
+    return is_meal_day(meal_date) and at < limit
+
+
 def iso_now() -> str:
     return now().isoformat(timespec="seconds")
 

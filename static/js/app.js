@@ -678,7 +678,13 @@
       <div class="kitchen-layout" style="margin-top:16px">
         <section class="card"><h2>Confirmaram presença</h2><ul class="list" id="k-confirmed"></ul></section>
         <section class="card"><h2>Reservas por confirmar</h2><ul class="list" id="k-pending"></ul></section>
-      </div>`;
+      </div>
+      <section class="card dinner-day" id="k-dinners-card" style="margin-top:16px" hidden>
+        <div class="row"><div><div class="eyebrow">Sem escolha · o que houver disponível</div><h2 style="margin:0">🌙 Jantares de convidados</h2></div>
+          <div class="spacer"></div><span class="badge badge-open" id="k-dinners-n"></span></div>
+        <p class="small muted" id="k-dinners-note" style="margin:6px 0 0"></p>
+        <ul class="list" id="k-dinners" style="margin-top:8px"></ul>
+      </section>`;
 
     document.getElementById("k-date").onchange = (e) => { if (e.target.value) go(`#/cozinha/confirmados?data=${e.target.value}`); };
     document.getElementById("k-print").onclick = () => {
@@ -711,6 +717,14 @@
         <li>${avatarHtml(o, "sm")}<span class="dot ${o.category}"></span><div class="grow"><div class="title">${h(o.user_name)}</div>
         <div class="sub">${dishLine(o)}${o.company ? ` · <b>${h(o.company)}</b>` : ""}</div></div><span class="wait">a aguardar</span></li>`).join("")
         : `<li class="empty" style="display:block">${d.orders.length ? "Todas as reservas foram confirmadas. 🎉" : "Não há reservas para este dia."}</li>`;
+      const din = d.dinners || [];
+      const dCard = document.getElementById("k-dinners-card");
+      dCard.hidden = !din.length;
+      document.getElementById("k-dinners-n").textContent = `${din.length} ao jantar`;
+      document.getElementById("k-dinners-note").textContent = `Os jantares podem ser marcados até às ${d.dinner_label || "14h30"} do próprio dia.`;
+      document.getElementById("k-dinners").innerHTML = din.map((x) => `
+        <li><span class="dot jantar"></span><div class="grow"><div class="title">${h(x.guest_name)} <span class="muted small">(convidado de ${h(x.host_name)})</span></div>
+        <div class="sub">Jantar · sem escolha${x.company ? ` · <b>${h(x.company)}</b>` : ""}</div></div></li>`).join("");
       document.getElementById("k-live").textContent = `Em tempo real · atualizado às ${d.server_time.slice(11, 19)}`;
     };
     await refresh();
@@ -796,7 +810,12 @@
             <div class="ol-group ${x.category}"><div class="ol-head">${catLabel(x.category, x.kind)} — ${h(x.dish_name)} <span>(${x.count})</span></div>
               <ul>${x.people.slice().sort((a, b) => (a.company + a.name).localeCompare(b.company + b.name)).map((p) => `<li>${h(p.name)} <small>${h(p.company)}</small></li>`).join("")}</ul></div>`).join("")
             : `<p class="muted">Sem pedidos.</p>`}
-        </section>`;
+        </section>
+        ${(d.dinners || []).length ? `<section class="card dinner-day" style="margin-top:16px">
+          <h2 style="margin-bottom:4px">🌙 Jantares de convidados (${d.dinners.length})</h2>
+          <p class="small muted" style="margin:0 0 8px">Sem escolha: com o que houver disponível. Ainda se podem marcar até às ${h(d.dinner_label || "14h30")} do próprio dia.</p>
+          <ul class="list">${d.dinners.map((x) => `<li><span class="dot jantar"></span><div class="grow"><div class="title">${h(x.guest_name)}</div>
+            <div class="sub">${x.company ? `<b>${h(x.company)}</b> · ` : ""}convidado de ${h(x.host_name)}</div></div></li>`).join("")}</ul></section>` : ""}`;
       document.getElementById("ol-date").onchange = (e) => { if (e.target.value) go(`#/cozinha/lista?data=${e.target.value}`); };
       document.getElementById("ol-print").onclick = () => {
         const w = window.open(`/cozinha/lista-pedidos?data=${d.meal_date}`, "_blank");
@@ -1804,15 +1823,60 @@
             <button class="btn btn-accent" type="submit">➕ Convidar${u.same_day ? " sem escolha" : ""}</button>
           </form>`) : `<p class="small muted" style="margin-top:8px">${h(u.closed_message || "")}</p>`}
       </section>`;
+    // jantares de convidados: sem escolha de prato, até às 14h30 do próprio dia
+    const dinnerCard = (u) => `
+      <section class="card invite-day dinner-day">
+        <div class="row"><div><div class="eyebrow">${u.open ? `Aberto até ${h(u.deadline_label)}` : "Prazo encerrado"}</div>
+          <h2 style="margin:0">🌙 ${u.same_day ? "Hoje · " : ""}${h(cap(u.long_date))}</h2></div><div class="spacer"></div>
+          <span class="badge ${u.guests.length ? "badge-open" : "badge-muted"}">🌙 ${u.guests.length} ao jantar</span></div>
+        ${u.guests.length ? `<ul class="list" style="margin-top:10px">${u.guests.map((g) => `
+          <li><span class="dot jantar"></span><div class="grow"><div class="title">${h(g.guest_name)}</div>
+            <div class="sub">${g.company ? `<b>${h(g.company)}</b> · ` : ""}Jantar · sem escolha</div></div>
+            ${u.open ? `<div class="guest-ctrl">${companySelect(`data-jcomp="${g.id}"`, g.company || d.my_company)}
+            <button class="btn btn-danger btn-sm" data-jdel="${g.id}">Anular</button></div>` : ""}</li>`).join("")}</ul>` : ""}
+        ${u.open ? (u.guests.length >= d.per_day ? `<p class="small muted">Máximo de ${d.per_day} convidados ao jantar por dia.</p>` : `
+          <form class="invite-form invite-form-hoje dinner-form" data-date="${u.meal_date}">
+            <input class="input" name="guest_name" maxlength="80" placeholder="Nome do convidado" required>
+            ${companySelect('name="company" required', d.my_company)}
+            <button class="btn btn-accent" type="submit">🌙 Marcar jantar</button>
+          </form>`) : `<p class="small muted" style="margin-top:8px">${h(u.closed_message || "")}</p>`}
+      </section>`;
+    const tab = state.invTab === "jantar" ? "jantar" : "almoco";
+    const tabs = `<div class="acessos cor-pick inv-tabs" role="tablist" aria-label="Almoço ou jantar">
+        <button type="button" role="tab" data-invtab="almoco" aria-checked="${tab === "almoco"}" aria-selected="${tab === "almoco"}">🍽️ Almoços</button>
+        <button type="button" role="tab" data-invtab="jantar" aria-checked="${tab === "jantar"}" aria-selected="${tab === "jantar"}">🌙 Jantares</button>
+      </div>`;
     const todayIso = todayISO();
-    document.getElementById("inv-body").innerHTML = `
+    const dinnerHtml = `
+      <div class="invite-layout">
+        <section>
+          <div class="card"><div class="eyebrow">👥 Convites</div><h1 style="margin:0 0 6px">Jantar para convidados</h1>
+            <p class="small muted" style="margin:0">Marque jantar para visitas, clientes ou outras pessoas sem conta na app, da mesma forma que os almoços.
+              Ao jantar não se escolhe o prato: o convidado fica <b>sem escolha</b>, com o que houver disponível na cozinha.
+              Pode marcar, mudar a empresa ou anular até às ${h(d.dinner_label || "14h30")} do próprio dia (dias úteis).</p>
+            ${tabs}</div>
+          ${(d.dinners || []).map(dinnerCard).join("")}
+        </section>
+        <section class="card">
+          <div class="eyebrow">Registo da sua conta</div>
+          <h2 style="margin:0 0 4px">Todos os jantares</h2>
+          <p class="small muted">${d.dinner_total || 0} convidado(s) ao jantar no total.</p>
+          ${(d.dinner_history || []).length ? `<ul class="list">${d.dinner_history.map((x) => `
+            <li><span class="dot jantar"></span><div class="grow"><div class="title">${h(x.guest_name)}</div>
+              <div class="sub">${h(shortDate(x.meal_date))}${x.company ? ` · <b>${h(x.company)}</b>` : ""} · Jantar, sem escolha</div></div>
+              ${x.meal_date >= todayIso ? `<span class="badge badge-open">marcado</span>` : `<span class="wait">—</span>`}</li>`).join("")}</ul>`
+            : `<div class="empty"><div class="big">🌙</div><p>Ainda não marcou jantares.</p></div>`}
+        </section>
+      </div>`;
+    document.getElementById("inv-body").innerHTML = tab === "jantar" ? dinnerHtml : `
       <div class="invite-layout">
         <section>
           <div class="card"><div class="eyebrow">👥 Convites</div><h1 style="margin:0 0 6px">Almoço para convidados</h1>
             <p class="small muted" style="margin:0">Reserve almoço para visitas, clientes ou outras pessoas sem conta na app. Os convidados ficam
               registados na sua conta e seguem na lista da cozinha, na empresa que escolher para cada convidado. Aplica-se o mesmo prazo: até às ${deadlineText()}.
               No próprio dia ainda pode convidar até às ${h(d.same_day_label || "14h30")}, sem escolha (com o que houver disponível na cozinha).
-              No dia, os convidados ficam confirmados quando confirmar o seu almoço (ou com o botão «Confirmar almoço dos convidados»).</p></div>
+              No dia, os convidados ficam confirmados quando confirmar o seu almoço (ou com o botão «Confirmar almoço dos convidados»).</p>
+            ${tabs}</div>
           ${d.upcoming.length ? d.upcoming.map(dayCard).join("") : `<div class="card empty"><div class="big">📋</div><p>Ainda não há ementas publicadas para os próximos dias.</p></div>`}
         </section>
         <section class="card">
@@ -1828,7 +1892,31 @@
         </section>
       </div>`;
     const root = document.getElementById("inv-body");
-    root.querySelectorAll(".invite-form").forEach((f) => {
+    root.querySelectorAll("[data-invtab]").forEach((b) => { b.onclick = () => { state.invTab = b.dataset.invtab; renderInvites(); }; });
+    root.querySelectorAll(".dinner-form").forEach((f) => {
+      f.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const btn = f.querySelector("button");
+        setBusy(btn, true);
+        try {
+          const r = await api("POST", "/api/guests/jantar", { meal_date: f.dataset.date, guest_name: f.guest_name.value, company: f.company.value });
+          toast(r.message, "ok"); renderInvites();
+        } catch (e) { toast(e.message, "err"); setBusy(btn, false); }
+      };
+    });
+    root.querySelectorAll("[data-jdel]").forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm("Anular este jantar?")) return;
+        try { const r = await api("DELETE", `/api/guests/jantar/${b.dataset.jdel}`); toast(r.message, "ok"); renderInvites(); } catch (e) { toast(e.message, "err"); }
+      };
+    });
+    root.querySelectorAll("[data-jcomp]").forEach((sel) => {
+      sel.onchange = async () => {
+        try { await api("PUT", `/api/guests/jantar/${sel.dataset.jcomp}`, { company: sel.value }); toast(`Empresa do convidado: ${sel.value}.`, "ok"); renderInvites(); }
+        catch (e) { toast(e.message, "err"); renderInvites(); }
+      };
+    });
+    root.querySelectorAll(".invite-form:not(.dinner-form)").forEach((f) => {
       f.onsubmit = async (ev) => {
         ev.preventDefault();
         const btn = f.querySelector("button");

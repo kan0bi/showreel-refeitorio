@@ -223,3 +223,9 @@ table.data th { text-transform: none; letter-spacing: 0; font-size: .86rem; font
 .invite-form-hoje { grid-template-columns: 1.4fr 1fr; }
 .invite-form-hoje button { grid-column: 1 / -1; }
 @media (max-width: 700px) { .invite-form-hoje { grid-template-columns: 1fr; } }
+
+/* jantares de convidados (sem escolha) */
+:root { --jantar: #3b3f8f; }
+.dot.jantar { background: var(--jantar); }
+.dinner-day { border-top: 4px solid var(--jantar); }
+.inv-tabs { margin-top: 14px; max-width: 420px; }

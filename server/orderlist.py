@@ -37,6 +37,8 @@ def build(meal_date: str) -> dict:
         c["total"] += 1
     order_cat = {c: i for i, c in enumerate(COUNT_CATEGORIES)}
     company_order = {c: i for i, c in enumerate(config.COMPANIES)}
+    with db.session() as conn:
+        dinners = db.day_dinners(conn, meal_date)
     dl = timeutil.deadline_for(meal)
     return {
         "meal_date": meal_date,
@@ -52,6 +54,9 @@ def build(meal_date: str) -> dict:
         "dishes": sorted(dishes.values(), key=lambda d: (order_cat.get(d["category"], 9), d["kind"] != "vermelha",
                                                          -d["count"], d["dish_name"])),
         "companies": sorted(companies.values(), key=lambda c: (company_order.get(c["company"], 99), c["company"])),
+        # jantares de convidados (sem escolha); ainda se podem marcar até às 14h30 do próprio dia
+        "dinners": dinners,
+        "dinner_label": config.DINNER_GUESTS_LABEL,
     }
 
 
@@ -82,6 +87,10 @@ def send(meal_date: str, automatic: bool = False) -> tuple[str, list[str]]:
               f"{' — fechada automaticamente às ' + config.ORDER_DEADLINE_LABEL if automatic else ''}.\n\n"
               f"{counts}   Total: {t['total']}\n\n"
               f"Por prato:\n{lines or '  (sem pedidos)'}\n\nPor empresa:\n{comps or '  —'}\n\n"
+              + (f"Jantares de convidados (sem escolha): {len(data['dinners'])}\n"
+                 + "".join(f"  {x['guest_name']} ({x['company'] or '—'}), convidado de {x['host_name']}\n" for x in data["dinners"])
+                 + f"  (ainda se podem marcar até às {config.DINNER_GUESTS_LABEL} do próprio dia)\n\n" if data["dinners"] else "")
+              + 
               "Segue em anexo a lista completa em PDF.\n— Grupo Nova Imagem Refeitório"),
         attachments=[(filename, data_pdf)], kind="reports")
     return "enviada", sent

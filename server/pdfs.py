@@ -525,6 +525,26 @@ def orders_list_pdf(data: dict, mono: bool = False) -> bytes:
                 pdf.cell(84, 6, _clip(pdf, f"{p['name']} ({p['company']})", 82), new_x=XPos.RIGHT)
             pdf.ln(6)
         pdf.ln(1)
+
+    # 4. Jantares de convidados (sem escolha de prato)
+    dinners = data.get("dinners") or []
+    if dinners:
+        if pdf.get_y() > 240:
+            pdf.add_page()
+        section(f"4. Jantares de convidados ({len(dinners)})")
+        pdf.set_font("Helvetica", "I", 9)
+        pdf.set_text_color(*GREY)
+        pdf.multi_cell(0, 5, t(f"Sem escolha: com o que houver disponível na cozinha. Ainda se podem marcar até às "
+                               f"{data.get('dinner_label', '14h30')} do próprio dia."), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_text_color(*DARK)
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.ln(1)
+        for x in dinners:
+            if pdf.get_y() > 278:
+                pdf.add_page()
+            pdf.cell(6, 6, "-", new_x=XPos.RIGHT)
+            pdf.cell(0, 6, _clip(pdf, f"{x['guest_name']} ({x['company'] or '-'}) - convidado de {x['host_name']}", 170),
+                     new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     return bytes(pdf.output())
 
 

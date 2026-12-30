@@ -705,6 +705,35 @@ def main():
         check(not [x for x in g["upcoming"] if x["meal_date"] == today.isoformat()][0]["open"], "convites de hoje encerrados às 14h30")
     finally:
         timeutil.now = _clock
+    # jantares de convidados: sem escolha, até às 14h30 do próprio dia, fora das contas do almoço
+    timeutil.now = lambda: _dt.datetime.combine(today, _dt.time(10, 0), tzinfo=timeutil.TZ)
+    try:
+        g = u.call("GET", "/api/me/guests")[1]
+        check(g["dinners"] and g["dinners"][0]["meal_date"] == today.isoformat() and g["dinners"][0]["open"],
+              "jantares: hoje aberto até às 14h30")
+        before = k.call("GET", f"/api/admin/day/{today.isoformat()}")[1]["confirmed_totals"]["total"]
+        s, r = u.call("POST", "/api/guests/jantar", {"meal_date": today.isoformat(), "guest_name": "Jorge Jantar", "company": other})
+        check(s == 200 and r["guests"][0]["guest_name"] == "Jorge Jantar", "marca jantar para um convidado")
+        jid = r["id"]
+        d = k.call("GET", f"/api/admin/day/{today.isoformat()}")[1]
+        check(len(d["dinners"]) == 1 and d["dinners"][0]["host_name"] and d["confirmed_totals"]["total"] == before,
+              "a cozinha vê o jantar (sem contar nos almoços)")
+        lst = orderlist.build(today.isoformat())
+        check(len(lst["dinners"]) == 1 and orderlist.pdf(today.isoformat())[0].startswith(b"%PDF"), "jantares na lista de pedidos (PDF)")
+        check(u.call("PUT", f"/api/guests/jantar/{jid}", {"company": ana["company"]})[0] == 200, "muda a empresa do jantar")
+        sat = today + timedelta(days=(5 - today.weekday()) % 7 or 7)
+        check(u.call("POST", "/api/guests/jantar", {"meal_date": sat.isoformat(), "guest_name": "Fim Semana"})[0] == 400,
+              "não há jantares ao fim de semana")
+        timeutil.now = lambda: _dt.datetime.combine(today, _dt.time(14, 31), tzinfo=timeutil.TZ)
+        check(u.call("POST", "/api/guests/jantar", {"meal_date": today.isoformat(), "guest_name": "Tarde"})[0] == 403,
+              "depois das 14h30 já não se marca jantar para hoje")
+        check(u.call("DELETE", f"/api/guests/jantar/{jid}")[0] == 403, "depois das 14h30 o jantar de hoje já não se anula")
+        nxt = timeutil.next_meal_day(today)
+        s, r = u.call("POST", "/api/guests/jantar", {"meal_date": nxt.isoformat(), "guest_name": "Amanhã Jantar"})
+        check(s == 200 and u.call("DELETE", f"/api/guests/jantar/{r['id']}")[0] == 200, "jantar para o dia seguinte marca-se e anula-se")
+        check(u.call("GET", "/api/me/guests")[1]["dinner_total"] == 1, "jantares registados na conta de quem convidou")
+    finally:
+        timeutil.now = _clock
     check(Client(base).call("GET", "/api/me/overview")[0] == 401, "sem sessão continua sem acesso")
     with db.session() as conn:
         conn.execute("UPDATE users SET active = 0 WHERE id = ?", (pid,))

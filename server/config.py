@@ -64,6 +64,9 @@ AUTO_PRINT_LABEL = f"{AUTO_PRINT_HOUR}h{AUTO_PRINT_MINUTE:02d}"
 # Convites no próprio dia (fora do prazo normal): até esta hora, «Sem escolha» — o que houver na cozinha
 SAME_DAY_GUESTS_HOUR, SAME_DAY_GUESTS_MINUTE = _clock("SAME_DAY_GUESTS_TIME", (14, 30))
 SAME_DAY_GUESTS_LABEL = f"{SAME_DAY_GUESTS_HOUR}h{SAME_DAY_GUESTS_MINUTE:02d}"
+# Jantares de convidados (sem escolha): marcam-se até esta hora do próprio dia
+DINNER_GUESTS_HOUR, DINNER_GUESTS_MINUTE = _clock("DINNER_GUESTS_TIME", (14, 30))
+DINNER_GUESTS_LABEL = f"{DINNER_GUESTS_HOUR}h{DINNER_GUESTS_MINUTE:02d}"
 # true = o prazo é sempre num dia útil (segunda a sexta); false = simplesmente o dia anterior
 DEADLINE_WEEKDAYS_ONLY = _bool("DEADLINE_WEEKDAYS_ONLY", True)
 # Envio automático da lista de pedidos à cozinha quando o prazo fecha
