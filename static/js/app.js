@@ -44,7 +44,7 @@
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
   const deadlineText = () => {
     const s = state.session || {};
-    return `${s.deadline_label || "15h00"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
+    return `${s.deadline_label || "16h00"} do ${s.deadline_weekdays === false ? "dia anterior" : "dia útil anterior"}`;
   };
   const companyOptions = (selected, name = "company") => ((state.session && state.session.companies) || ["Nova Imagem", "Showreel", "Light Film", "Contracampo", "Outro"])
     .map((c) => `<label class="company-opt"><input type="radio" name="${name}" value="${h(c)}" ${selected === c ? "checked" : ""} required><span>${h(c)}</span></label>`).join("");
@@ -372,7 +372,7 @@
     });
     drawUserHome();
 
-    // Atualiza automaticamente quando chega a hora limite (15h00) de alguma ementa aberta.
+    // Atualiza automaticamente quando chega a hora limite (16h00) de alguma ementa aberta.
     const offset = Date.parse(ov.server_time) - Date.now();
     ov.upcoming.filter((u) => u.open).forEach((u) => {
       const ms = Date.parse(u.deadline) - (Date.now() + offset) + 1000;
@@ -721,7 +721,7 @@
       const dCard = document.getElementById("k-dinners-card");
       dCard.hidden = !din.length;
       document.getElementById("k-dinners-n").textContent = `${din.length} ao jantar`;
-      document.getElementById("k-dinners-note").textContent = `Os jantares podem ser marcados até às ${d.dinner_label || "14h30"} do próprio dia.`;
+      document.getElementById("k-dinners-note").textContent = `Os jantares podem ser marcados até às ${d.dinner_label || "16h00"} do próprio dia.`;
       document.getElementById("k-dinners").innerHTML = din.map((x) => `
         <li><span class="dot jantar"></span><div class="grow"><div class="title">${h(x.guest_name)} <span class="muted small">(convidado de ${h(x.host_name)})</span></div>
         <div class="sub">Jantar · sem escolha${x.company ? ` · <b>${h(x.company)}</b>` : ""}</div></div></li>`).join("");
@@ -776,7 +776,7 @@
         ? (d.list_sent_at
           ? `<div class="notice notice-ok"><span class="ico">✅</span><div>Pedidos fechados (${h(d.deadline_text)}). Lista gerada automaticamente em ${dateTimeOf(d.list_sent_at)} — ${h(d.list_status)}.</div></div>`
           : `<div class="notice notice-ok"><span class="ico">🔒</span><div>Pedidos fechados (${h(d.deadline_text)}). A lista está completa.</div></div>`)
-        : `<div class="notice notice-warn"><span class="ico">⏳</span><div>Pedidos ainda abertos até <b>${h(d.deadline_text)}</b>. Nessa hora a lista fecha e é enviada por email à cozinha; às ${h((state.session && state.session.print_label) || "15h30")} sai na impressora da rede.</div></div>`;
+        : `<div class="notice notice-warn"><span class="ico">⏳</span><div>Pedidos ainda abertos até <b>${h(d.deadline_text)}</b>. Nessa hora a lista fecha e é enviada por email à cozinha; às ${h((state.session && state.session.print_label) || "17h00")} sai na impressora da rede.</div></div>`;
       body.innerHTML = `
         <section class="card">
           <div class="row">
@@ -813,7 +813,7 @@
         </section>
         ${(d.dinners || []).length ? `<section class="card dinner-day" style="margin-top:16px">
           <h2 style="margin-bottom:4px">🌙 Jantares de convidados (${d.dinners.length})</h2>
-          <p class="small muted" style="margin:0 0 8px">Sem escolha: com o que houver disponível. Ainda se podem marcar até às ${h(d.dinner_label || "14h30")} do próprio dia.</p>
+          <p class="small muted" style="margin:0 0 8px">Sem escolha: com o que houver disponível. Ainda se podem marcar até às ${h(d.dinner_label || "16h00")} do próprio dia.</p>
           <ul class="list">${d.dinners.map((x) => `<li><span class="dot jantar"></span><div class="grow"><div class="title">${h(x.guest_name)}</div>
             <div class="sub">${x.company ? `<b>${h(x.company)}</b> · ` : ""}convidado de ${h(x.host_name)}</div></div></li>`).join("")}</ul></section>` : ""}`;
       document.getElementById("ol-date").onchange = (e) => { if (e.target.value) go(`#/cozinha/lista?data=${e.target.value}`); };
@@ -1703,8 +1703,8 @@
           <button class="btn btn-danger btn-sm" data-pdel="${p.id}">Remover</button></li>`).join("")
         : `<li class="empty" style="display:block">Ainda não há impressoras configuradas. Procure na rede ou adicione pelo endereço IP.</li>`}</ul>
       <label class="check" style="margin-top:10px"><input type="checkbox" id="np-auto" ${d.auto_print_list ? "checked" : ""}>
-        Imprimir automaticamente a lista de pedidos na impressora predefinida às ${h((state.session && state.session.print_label) || "15h30")}
-        (os pedidos fecham às ${h((state.session && state.session.deadline_label) || "15h00")}; só a lista do dia que fecha)</label>
+        Imprimir automaticamente a lista de pedidos na impressora predefinida às ${h((state.session && state.session.print_label) || "17h00")}
+        (os pedidos fecham às ${h((state.session && state.session.deadline_label) || "16h00")}; só a lista do dia que fecha)</label>
       <div class="field" style="margin-top:10px"><span>Impressão automática</span>
         <div class="acessos cor-pick" role="radiogroup" aria-label="Cor da impressão automática">
           <button type="button" role="radio" data-pcolor="cor" aria-checked="${d.auto_print_color !== "pb"}">🎨 A cores</button>
@@ -1823,7 +1823,7 @@
             <button class="btn btn-accent" type="submit">➕ Convidar${u.same_day ? " sem escolha" : ""}</button>
           </form>`) : `<p class="small muted" style="margin-top:8px">${h(u.closed_message || "")}</p>`}
       </section>`;
-    // jantares de convidados: sem escolha de prato, até às 14h30 do próprio dia
+    // jantares de convidados: sem escolha de prato, até às 16h00 do próprio dia
     const dinnerCard = (u) => `
       <section class="card invite-day dinner-day">
         <div class="row"><div><div class="eyebrow">${u.open ? `Aberto até ${h(u.deadline_label)}` : "Prazo encerrado"}</div>
@@ -1853,7 +1853,7 @@
           <div class="card"><div class="eyebrow">👥 Convites</div><h1 style="margin:0 0 6px">Jantar para convidados</h1>
             <p class="small muted" style="margin:0">Marque jantar para visitas, clientes ou outras pessoas sem conta na app, da mesma forma que os almoços.
               Ao jantar não se escolhe o prato: o convidado fica <b>sem escolha</b>, com o que houver disponível na cozinha.
-              Pode marcar, mudar a empresa ou anular até às ${h(d.dinner_label || "14h30")} do próprio dia (dias úteis).</p>
+              Pode marcar, mudar a empresa ou anular até às ${h(d.dinner_label || "16h00")} do próprio dia (dias úteis).</p>
             ${tabs}</div>
           ${(d.dinners || []).map(dinnerCard).join("")}
         </section>
@@ -1874,7 +1874,7 @@
           <div class="card"><div class="eyebrow">👥 Convites</div><h1 style="margin:0 0 6px">Almoço para convidados</h1>
             <p class="small muted" style="margin:0">Reserve almoço para visitas, clientes ou outras pessoas sem conta na app. Os convidados ficam
               registados na sua conta e seguem na lista da cozinha, na empresa que escolher para cada convidado. Aplica-se o mesmo prazo: até às ${deadlineText()}.
-              No próprio dia ainda pode convidar até às ${h(d.same_day_label || "14h30")}, sem escolha (com o que houver disponível na cozinha).
+              No próprio dia ainda pode convidar até às ${h(d.same_day_label || "16h00")}, sem escolha (com o que houver disponível na cozinha).
               No dia, os convidados ficam confirmados quando confirmar o seu almoço (ou com o botão «Confirmar almoço dos convidados»).</p>
             ${tabs}</div>
           ${d.upcoming.length ? d.upcoming.map(dayCard).join("") : `<div class="card empty"><div class="big">📋</div><p>Ainda não há ementas publicadas para os próximos dias.</p></div>`}

@@ -1,8 +1,8 @@
 """Lista de pedidos para a cozinha: organizada por prato e por empresa.
 
-Quando o prazo de um dia fecha (15h00 do dia útil anterior), a lista é gerada automaticamente,
+Quando o prazo de um dia fecha (16h00 do dia útil anterior), a lista é gerada automaticamente,
 guardada em data/pdfs/listas/ e enviada por email às contas que recebem relatórios.
-Às 15h30 desse mesmo dia (AUTO_PRINT_TIME) a lista sai na impressora de rede predefinida — só a do
+Às 17h00 desse mesmo dia (AUTO_PRINT_TIME) a lista sai na impressora de rede predefinida — só a do
 dia cujos pedidos fecharam nesse dia.
 """
 from __future__ import annotations
@@ -54,7 +54,7 @@ def build(meal_date: str) -> dict:
         "dishes": sorted(dishes.values(), key=lambda d: (order_cat.get(d["category"], 9), d["kind"] != "vermelha",
                                                          -d["count"], d["dish_name"])),
         "companies": sorted(companies.values(), key=lambda c: (company_order.get(c["company"], 99), c["company"])),
-        # jantares de convidados (sem escolha); ainda se podem marcar até às 14h30 do próprio dia
+        # jantares de convidados (sem escolha); ainda se podem marcar até às 16h00 do próprio dia
         "dinners": dinners,
         "dinner_label": config.DINNER_GUESTS_LABEL,
     }
@@ -133,13 +133,13 @@ PRINT_WINDOW = timedelta(hours=3)
 
 
 def print_time_for(meal: date):
-    """Hora da impressão automática: 15h30 (AUTO_PRINT_TIME) do dia em que os pedidos fecham."""
+    """Hora da impressão automática: 17h00 (AUTO_PRINT_TIME) do dia em que os pedidos fecham."""
     deadline = timeutil.deadline_for(meal)
     return deadline.replace(hour=config.AUTO_PRINT_HOUR, minute=config.AUTO_PRINT_MINUTE)
 
 
 def print_due(meal: date) -> bool:
-    """Imprime-se só o dia cujos pedidos fecharam HOJE, a partir das 15h30 (e até 3 horas depois, caso o
+    """Imprime-se só o dia cujos pedidos fecharam HOJE, a partir das 17h00 (e até 3 horas depois, caso o
     servidor estivesse desligado à hora certa). Listas de outros dias nunca saem sozinhas na impressora."""
     at = print_time_for(meal)
     now = timeutil.now()
@@ -147,7 +147,7 @@ def print_due(meal: date) -> bool:
 
 
 def print_due_lists() -> list[str]:
-    """Às 15h30: imprime (uma só vez) a lista do dia cujos pedidos fecharam hoje."""
+    """Às 17h00: imprime (uma só vez) a lista do dia cujos pedidos fecharam hoje."""
     if not config.AUTO_ORDERS_LIST or not auto_print_enabled():
         return []
     today = timeutil.today().isoformat()
@@ -199,7 +199,7 @@ def close_due_lists() -> list[str]:
                                    (timeutil.iso_now(), meal_date)).rowcount
         if not claimed:
             continue
-        # A impressão é à parte, às 15h30 (print_due_lists). Listas atrasadas (ex.: servidor desligado à hora
+        # A impressão é à parte, às 17h00 (print_due_lists). Listas atrasadas (ex.: servidor desligado à hora
         # do fecho, ementa publicada depois do prazo) seguem por email mas não saem sozinhas na impressora.
         printed = ""
         if auto_print_enabled() and print_time_for(meal).date() != timeutil.now().date():
@@ -223,7 +223,7 @@ def close_due_lists() -> list[str]:
 
 
 async def scheduler() -> None:
-    """No início de cada minuto: às 15:00:01 fecha e envia a lista por email; às 15:30:01 sai na impressora."""
+    """No início de cada minuto: às 16:00:01 fecha e envia a lista por email; às 17:00:01 sai na impressora."""
     while True:
         try:
             await asyncio.to_thread(close_due_lists)

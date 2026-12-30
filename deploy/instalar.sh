@@ -158,8 +158,8 @@ SMTP_FROM='$SMTP_FROM'
 KITCHEN_EMAIL='$KITCHEN_EMAIL'
 
 APP_PORT=$APP_PORT
-ORDER_DEADLINE_TIME=15:00
-AUTO_PRINT_TIME=15:30
+ORDER_DEADLINE_TIME=16:00
+AUTO_PRINT_TIME=17:00
 DEADLINE_WEEKDAYS_ONLY=true
 AUTO_ORDERS_LIST=true
 APP_TIMEZONE=Europe/Lisbon
@@ -173,13 +173,25 @@ EOF
   ok "Configuração guardada em $ENV_FILE"
 else
   ok "Configuração existente mantida ($ENV_FILE). Use --reconfigurar para a refazer."
-  # O prazo dos pedidos é às 15h00 (a impressão automática da lista é às 15h30, ver AUTO_PRINT_TIME).
-  # Só muda se ainda estiver num dos valores usados por versões anteriores: 14:30 ou 15:30.
-  if grep -qE "^ORDER_DEADLINE_TIME=['\"]?(14:30|15:30)['\"]?\s*$" "$ENV_FILE"; then
+  # O prazo dos pedidos é às 16h00 e a impressão automática da lista às 17h00 (AUTO_PRINT_TIME).
+  # Só muda se ainda estiver num dos valores usados por versões anteriores (outros valores são mantidos).
+  if grep -qE "^ORDER_DEADLINE_TIME=['\"]?(14:30|15:00|15:30)['\"]?\s*$" "$ENV_FILE"; then
     OLD_DL="$(grep -E '^ORDER_DEADLINE_TIME=' "$ENV_FILE" | head -1 | cut -d= -f2 | tr -d "'\" ")"
-    sed -i -E "s/^ORDER_DEADLINE_TIME=.*/ORDER_DEADLINE_TIME=15:00/" "$ENV_FILE"
-    ok "Prazo dos pedidos atualizado: ${OLD_DL} → 15:00"
+    sed -i -E "s/^ORDER_DEADLINE_TIME=.*/ORDER_DEADLINE_TIME=16:00/" "$ENV_FILE"
+    ok "Prazo dos pedidos atualizado: ${OLD_DL} → 16:00"
   fi
+  if grep -qE "^AUTO_PRINT_TIME=['\"]?(15:00|15:30)['\"]?\s*$" "$ENV_FILE"; then
+    OLD_PR="$(grep -E '^AUTO_PRINT_TIME=' "$ENV_FILE" | head -1 | cut -d= -f2 | tr -d "'\" ")"
+    sed -i -E "s/^AUTO_PRINT_TIME=.*/AUTO_PRINT_TIME=17:00/" "$ENV_FILE"
+    ok "Impressão automática da lista atualizada: ${OLD_PR} → 17:00"
+  fi
+  # convites no próprio dia (almoço sem escolha) e jantares de convidados: até às 16h00
+  for VAR in SAME_DAY_GUESTS_TIME DINNER_GUESTS_TIME; do
+    if grep -qE "^${VAR}=['\"]?14:30['\"]?\s*$" "$ENV_FILE"; then
+      sed -i -E "s/^${VAR}=.*/${VAR}=16:00/" "$ENV_FILE"
+      ok "${VAR}: convites até às 16:00"
+    fi
+  done
 fi
 APP_PORT="$(grep -E '^APP_PORT=' "$ENV_FILE" | cut -d= -f2 | tr -d "'\"" || true)"
 APP_PORT="${APP_PORT:-8080}"

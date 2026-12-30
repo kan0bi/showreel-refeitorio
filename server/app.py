@@ -636,7 +636,7 @@ def _clean_guest_name(name: str) -> str:
 
 
 def _guest_window(meal: date) -> str:
-    """«normal» dentro do prazo das reservas; «hoje» para os convites do próprio dia (até às 14h30,
+    """«normal» dentro do prazo das reservas; «hoje» para os convites do próprio dia (até às 16h00,
     «Sem escolha»). Fora disso, recusa."""
     if timeutil.orders_open(meal):
         return "normal"
@@ -681,7 +681,7 @@ def my_guests(user: dict = Depends(require_inviter)):
                 continue
             same_day = meal == today
             if same_day:
-                # hoje: convites até às 14h30, «Sem escolha» (o que houver disponível na cozinha)
+                # hoje: convites até às 16h00, «Sem escolha» (o que houver disponível na cozinha)
                 is_open = timeutil.same_day_guests_open(meal, now)
                 deadline_label = f"hoje às {config.SAME_DAY_GUESTS_LABEL}"
                 closed = None if is_open else f"Os convites de hoje encerraram às {config.SAME_DAY_GUESTS_LABEL}."
@@ -716,7 +716,7 @@ def my_guests(user: dict = Depends(require_inviter)):
             "dinner_history": [dict(h) for h in dinner_history]}
 
 
-# --- Jantares de convidados: sem escolha de prato, até às 14h30 do próprio dia (dias úteis sem feriado)
+# --- Jantares de convidados: sem escolha de prato, até às 16h00 do próprio dia (dias úteis sem feriado)
 DINNER_DAYS_AHEAD = 6
 
 

@@ -10,8 +10,8 @@ Primeira versão estável.
 
 - **Reservas de almoço:** só de segunda a sexta-feira, nunca ao fim de semana nem nos feriados
   (nacionais + os acrescentados na Administração, incluindo a terça-feira de Carnaval).
-- **Prazo:** pedidos e alterações até às 15h00 do dia útil anterior; nessa hora a lista de pedidos
-  fecha e segue por email. Às 15h30 a lista desse dia sai sozinha na impressora da rede (uma só vez).
+- **Prazo:** pedidos e alterações até às 16h00 do dia útil anterior; nessa hora a lista de pedidos
+  fecha e segue por email. Às 17h00 a lista desse dia sai sozinha na impressora da rede (uma só vez).
 - **Ementa:** Carne vermelha, Carne branca, Peixe, Vegan e Dieta; caixas de totais com uma cor para cada.
 - **Contas:** colaboradores; cozinha e Administração com confirmação por email. A Administração também
   pede refeições e entra na área da Cozinha com as mesmas credenciais.

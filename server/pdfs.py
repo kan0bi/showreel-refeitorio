@@ -535,7 +535,7 @@ def orders_list_pdf(data: dict, mono: bool = False) -> bytes:
         pdf.set_font("Helvetica", "I", 9)
         pdf.set_text_color(*GREY)
         pdf.multi_cell(0, 5, t(f"Sem escolha: com o que houver disponível na cozinha. Ainda se podem marcar até às "
-                               f"{data.get('dinner_label', '14h30')} do próprio dia."), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+                               f"{data.get('dinner_label', '16h00')} do próprio dia."), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
         pdf.set_text_color(*DARK)
         pdf.set_font("Helvetica", "", 9.5)
         pdf.ln(1)

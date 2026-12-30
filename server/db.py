@@ -185,7 +185,7 @@ MIGRATIONS = {
     "menus": [
         ("list_sent_at", "TEXT NOT NULL DEFAULT ''"),       # quando a lista de pedidos foi fechada/enviada
         ("list_status", "TEXT NOT NULL DEFAULT ''"),        # enviada / guardada / erro: ...
-        ("list_printed_at", "TEXT NOT NULL DEFAULT ''"),    # quando a lista saiu na impressora (às 15h30)
+        ("list_printed_at", "TEXT NOT NULL DEFAULT ''"),    # quando a lista saiu na impressora (às 17h00)
     ],
     "dishes": [
         ("kind", "TEXT NOT NULL DEFAULT ''"),               # carne: 'vermelha' ou 'branca'

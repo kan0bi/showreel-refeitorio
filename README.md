@@ -1,7 +1,7 @@
 # SHOWREEL REFEITORIO
 
 Aplicação web progressiva (PWA) para reservas de almoço no refeitório:
-a cozinha publica a ementa (2 pratos de Carne, 1 de Peixe, 1 Vegan e 1 de Dieta), os colaboradores escolhem o prato até às **15h00 do dia útil anterior** (almoço de segunda → sexta às 15h00),
+a cozinha publica a ementa (2 pratos de Carne, 1 de Peixe, 1 Vegan e 1 de Dieta), os colaboradores escolhem o prato até às **16h00 do dia útil anterior** (almoço de segunda → sexta às 16h00),
 confirmam a presença no próprio dia e a cozinha acompanha os confirmados em tempo real, com PDF final, impressão A4 e envio por email.
 
 Só há almoços **de segunda a sexta-feira**, nunca ao sábado nem ao domingo, e **nunca nos feriados**
@@ -51,7 +51,7 @@ e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só
    Só é possível publicar ementas de segunda a sexta-feira que não sejam feriado; ao escolher outro dia, a app explica porquê e sugere o próximo dia útil.
 2. **Colaborador** cria conta (nome, email, palavra-passe) → vê a ementa de amanhã → toca no prato → *Confirmar escolha*.
    O servidor gera logo um **PDF do pedido** (nome, data da refeição, categoria, prato, hora do registo), guarda uma cópia em `data/pdfs/pedidos/` e envia-o por email para `KITCHEN_EMAIL`.
-   Pode alterar ou cancelar até às 15h00 do dia útil anterior (salta fins de semana e feriados: almoço de segunda → sexta às 15h00; almoço a seguir a um feriado → dia útil antes do feriado); depois disso o servidor recusa e a app mostra: *"O prazo para pedidos e alterações encerrou às 15h00 de …"*. Na mesma hora a **lista de pedidos** do dia fica fechada e é **enviada automaticamente** por email à cozinha; às **15h30** desse dia sai **na impressora da rede predefinida** (só a lista do dia que fechou) (PDF organizado por prato, por empresa e nominal; também no separador *Lista de pedidos*, para imprimir em A4). Horas configuráveis no `.env` (`ORDER_DEADLINE_TIME=15:00`, `AUTO_PRINT_TIME=15:30`, `DEADLINE_WEEKDAYS_ONLY=true`, `AUTO_ORDERS_LIST=true`). (A regra é verificada **no servidor**, com o fuso horário de Lisboa.)
+   Pode alterar ou cancelar até às 16h00 do dia útil anterior (salta fins de semana e feriados: almoço de segunda → sexta às 16h00; almoço a seguir a um feriado → dia útil antes do feriado); depois disso o servidor recusa e a app mostra: *"O prazo para pedidos e alterações encerrou às 16h00 de …"*. Na mesma hora a **lista de pedidos** do dia fica fechada e é **enviada automaticamente** por email à cozinha; às **17h00** desse dia sai **na impressora da rede predefinida** (só a lista do dia que fechou) (PDF organizado por prato, por empresa e nominal; também no separador *Lista de pedidos*, para imprimir em A4). Horas configuráveis no `.env` (`ORDER_DEADLINE_TIME=16:00`, `AUTO_PRINT_TIME=17:00`, `DEADLINE_WEEKDAYS_ONLY=true`, `AUTO_ORDERS_LIST=true`). (A regra é verificada **no servidor**, com o fuso horário de Lisboa.)
 3. **No dia do almoço** o colaborador abre a app e toca no botão verde **CONFIRMAR O MEU ALMOÇO**.
 4. **Cozinha** → *Confirmados hoje*: contadores Carne/Peixe/Vegan/Dieta/Total e listas (com a fotografia ou o emoji de cada pessoa) atualizadas a cada 5 segundos.
    Botões: **Gerar PDF final**, **Imprimir (A4)** (abre o diálogo de impressão com layout A4) e **Enviar PDF por email**.
@@ -60,7 +60,7 @@ e abra `http://IP-DO-COMPUTADOR:8000` (a instalação como app no telemóvel só
 
 | Acesso | Como entra | O que faz |
 |---|---|---|
-| **Colaborador** | cria conta no ecrã inicial (ou é criado pela Administração) | indica a empresa (Nova Imagem, Showreel, Light Film, Contracampo ou Outro), escolhe o prato, altera/cancela até às 15h00 do dia útil anterior, confirma o almoço no dia; em **O meu perfil** põe uma **fotografia** ou um **emoji** |
+| **Colaborador** | cria conta no ecrã inicial (ou é criado pela Administração) | indica a empresa (Nova Imagem, Showreel, Light Film, Contracampo ou Outro), escolhe o prato, altera/cancela até às 16h00 do dia útil anterior, confirma o almoço no dia; em **O meu perfil** põe uma **fotografia** ou um **emoji** |
 | **Cozinha** | «Acesso da cozinha» com `ADMIN_USER`/`ADMIN_PASS` do `.env` **ou** com uma conta de cozinha criada pela Administração (email + palavra-passe), **que só fica ativa depois de a pessoa confirmar o email** no link que recebe | ementas, confirmados em tempo real, PDF final, impressão A4, email |
 | **Administração** | link «Administração» com credenciais **confirmadas por email** (ou, opcionalmente, `SYSADMIN_USER`/`SYSADMIN_PASS` do `.env`) | tudo o que a cozinha faz **e ainda**: |
 
@@ -70,8 +70,8 @@ inicial (Entrar) com o email e a palavra-passe. As credenciais iniciais (`admini
 
 **Convites (almoço para convidados):** em *Administração → Contas*, a opção **«👥 Pode fazer convites»** ativa,
 conta a conta, o separador **«Convites»**. Aí o utilizador reserva almoço para convidados (nome + prato, até 10 por dia,
-com o mesmo prazo das 15h00). Os convidados ficam registados na conta de quem convidou (com histórico); em cada convite escolhe-se a
-empresa do convidado (Nova Imagem, Showreel, Light Film, Contracampo ou Outro — por omissão a de quem convida), e entram na lista da cozinha, nos totais, nos PDFs, no email das 15h00, na impressão das 15h30 e nas
+com o mesmo prazo das 16h00). Os convidados ficam registados na conta de quem convidou (com histórico); em cada convite escolhe-se a
+empresa do convidado (Nova Imagem, Showreel, Light Film, Contracampo ou Outro — por omissão a de quem convida), e entram na lista da cozinha, nos totais, nos PDFs, no email das 16h00, na impressão das 17h00 e nas
 Listas de refeições (como «Nome (convidado de …)»). No dia, ficam confirmados quando quem convidou confirma o almoço.
 Desativar a opção impede novos convites; os que já estavam feitos mantêm-se.
 
@@ -110,8 +110,8 @@ A **Administração** tem 5 separadores (e ainda «Painel da cozinha» e «O meu
   - **Procurar impressoras** na rede do servidor (ex.: `192.168.1.0/24`) ou **adicionar pelo endereço IP**. A ligação pode ser
     **IPP** (porta 631, recomendada; lê o nome e o modelo e indica se a impressora aceita PDF) ou **RAW/JetDirect** (porta 9100).
   - Pode marcar uma impressora como **predefinida**, **imprimir uma página de teste** a partir do servidor, ou removê-la.
-  - Opção **«Imprimir automaticamente a lista de pedidos às 15h30»** — ligada por omissão: os pedidos fecham às 15h00
-    (a lista segue logo por email) e às 15h30 a lista **desse dia** sai sozinha na impressora predefinida.
+  - Opção **«Imprimir automaticamente a lista de pedidos às 17h00»** — ligada por omissão: os pedidos fecham às 16h00
+    (a lista segue logo por email) e às 17h00 a lista **desse dia** sai sozinha na impressora predefinida.
     Listas atrasadas de outros dias nunca saem sozinhas na impressora.
   - A cozinha tem o botão **«🖨️ Impressora da rede»** em *Confirmados* e em *Lista de pedidos*: imprime diretamente, sem
     diálogo. Se houver várias impressoras, pergunta qual quer usar.
@@ -149,7 +149,7 @@ showreel-refeitorio/
 │   ├── orderlist.py           lista de pedidos para a cozinha (fecha e envia sozinha no prazo)
 │   ├── settings.py            conta de envio e emails de destino (app ou .env)
 │   ├── security.py            palavras-passe, sessões, limite de tentativas
-│   ├── timeutil.py            datas em português, feriados e prazo das 15h00 (dias úteis)
+│   ├── timeutil.py            datas em português, feriados e prazo das 16h00 (dias úteis)
 │   ├── pdfs.py                PDF do pedido e PDF final de confirmados
 │   └── mailer.py              envio SMTP
 ├── static/
@@ -264,7 +264,7 @@ copia os ficheiros novos e reinicia a aplicação; os dados e o `.env` são mant
 3. no arranque, a app atualiza a estrutura da base de dados só acrescentando (com outra cópia em `data/backups/`);
 4. no fim confirma que o número de contas, pedidos e ementas não diminuiu e mostra-o no ecrã.
 
-Se o `.env` ainda tiver um prazo de uma versão anterior (`ORDER_DEADLINE_TIME=14:30` ou `15:30`), a atualização muda-o para `15:00`
+Se o `.env` ainda tiver as horas de uma versão anterior (`ORDER_DEADLINE_TIME=14:30`, `15:00` ou `15:30`; `AUTO_PRINT_TIME=15:00` ou `15:30`), a atualização muda-as para `16:00` e `17:00`; os convites do próprio dia e os jantares de convidados (`SAME_DAY_GUESTS_TIME`, `DINNER_GUESTS_TIME`) passam de `14:30` para `16:00`
 (qualquer outro valor que tenha escolhido é mantido).
 
 **Mudar a configuração depois:** dentro do contentor (`pct enter <CT ID>`):

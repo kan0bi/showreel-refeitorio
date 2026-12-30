@@ -1,7 +1,7 @@
 """Datas, horas, feriados e a regra do prazo (sempre no fuso de Lisboa).
 
 Só há almoços de segunda a sexta-feira, exceto feriados (nacionais + os que a Administração acrescentar).
-O prazo para pedir é às 15h00 (configurável) do dia útil anterior ao almoço.
+O prazo para pedir é às 16h00 (configurável) do dia útil anterior ao almoço.
 """
 from __future__ import annotations
 
@@ -164,8 +164,8 @@ def next_meal_day(after: date | None = None) -> date:
 # =========================================================================== prazo dos pedidos
 
 def deadline_for(meal_date: date) -> datetime:
-    """Prazo: 15h00 (configurável) do dia útil anterior à refeição — salta fins de semana e feriados.
-    Ex.: almoço de terça → segunda às 15h00; almoço de segunda → sexta às 15h00."""
+    """Prazo: 16h00 (configurável) do dia útil anterior à refeição — salta fins de semana e feriados.
+    Ex.: almoço de terça → segunda às 16h00; almoço de segunda → sexta às 16h00."""
     previous = meal_date - timedelta(days=1)
     if config.DEADLINE_WEEKDAYS_ONLY:
         for _ in range(40):
@@ -180,7 +180,7 @@ def orders_open(meal_date: date, at: datetime | None = None) -> bool:
 
 
 def same_day_guests_until(meal_date: date) -> datetime:
-    """Hora limite dos convites feitos no próprio dia (ex.: 14h30 desse dia)."""
+    """Hora limite dos convites feitos no próprio dia (ex.: 16h00 desse dia)."""
     return datetime.combine(meal_date, time(config.SAME_DAY_GUESTS_HOUR, config.SAME_DAY_GUESTS_MINUTE), tzinfo=TZ)
 
 
@@ -191,7 +191,7 @@ def same_day_guests_open(meal_date: date, at: datetime | None = None) -> bool:
 
 
 def dinner_guests_open(meal_date: date, at: datetime | None = None) -> bool:
-    """Jantares de convidados: num dia útil (sem feriado), até à hora limite do próprio dia (14h30)."""
+    """Jantares de convidados: num dia útil (sem feriado), até à hora limite do próprio dia (16h00)."""
     at = at or now()
     limit = datetime.combine(meal_date, time(config.DINNER_GUESTS_HOUR, config.DINNER_GUESTS_MINUTE), tzinfo=TZ)
     return is_meal_day(meal_date) and at < limit

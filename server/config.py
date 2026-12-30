@@ -38,9 +38,9 @@ PDF_DIR = DATA_DIR / "pdfs"
 
 # Fuso horário e regras de negócio
 TIMEZONE = _env("APP_TIMEZONE", "Europe/Lisbon")
-# Hora limite dos pedidos: 15h00 do dia útil anterior ao almoço (ex.: almoço de segunda → sexta às 15h00).
-# Notas: a antiga variável ORDER_DEADLINE_HOUR (18h00) deixou de ser usada; o valor antigo 14:30 no .env
-# (ou 15:30) é atualizado para 15:00 pelo instalador quando se instala uma versão nova.
+# Hora limite dos pedidos: 16h00 do dia útil anterior ao almoço (ex.: almoço de segunda → sexta às 16h00).
+# Notas: a antiga variável ORDER_DEADLINE_HOUR (18h00) deixou de ser usada; os valores antigos no .env
+# (14:30, 15:00 ou 15:30) são atualizados para 16:00 pelo instalador quando se instala uma versão nova.
 def _clock(name: str, default: tuple[int, int]) -> tuple[int, int]:
     raw = _env(name, f"{default[0]}:{default[1]:02d}").replace("h", ":")
     try:
@@ -52,20 +52,20 @@ def _clock(name: str, default: tuple[int, int]) -> tuple[int, int]:
     return default
 
 
-ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE = _clock("ORDER_DEADLINE_TIME", (15, 0))
+ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE = _clock("ORDER_DEADLINE_TIME", (16, 0))
 ORDER_DEADLINE_LABEL = f"{ORDER_DEADLINE_HOUR}h{ORDER_DEADLINE_MINUTE:02d}"
 # Hora da impressão automática da lista de pedidos (no mesmo dia em que os pedidos fecham).
-# Por omissão 15h30: os pedidos fecham às 15h00, a lista segue logo por email e sai na impressora às 15h30.
+# Por omissão 17h00: os pedidos fecham às 16h00, a lista segue logo por email e sai na impressora às 17h00.
 # Se for mais cedo do que o prazo, imprime-se na hora do prazo.
-AUTO_PRINT_HOUR, AUTO_PRINT_MINUTE = _clock("AUTO_PRINT_TIME", (15, 30))
+AUTO_PRINT_HOUR, AUTO_PRINT_MINUTE = _clock("AUTO_PRINT_TIME", (17, 0))
 if (AUTO_PRINT_HOUR, AUTO_PRINT_MINUTE) < (ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE):
     AUTO_PRINT_HOUR, AUTO_PRINT_MINUTE = ORDER_DEADLINE_HOUR, ORDER_DEADLINE_MINUTE
 AUTO_PRINT_LABEL = f"{AUTO_PRINT_HOUR}h{AUTO_PRINT_MINUTE:02d}"
 # Convites no próprio dia (fora do prazo normal): até esta hora, «Sem escolha» — o que houver na cozinha
-SAME_DAY_GUESTS_HOUR, SAME_DAY_GUESTS_MINUTE = _clock("SAME_DAY_GUESTS_TIME", (14, 30))
+SAME_DAY_GUESTS_HOUR, SAME_DAY_GUESTS_MINUTE = _clock("SAME_DAY_GUESTS_TIME", (16, 0))
 SAME_DAY_GUESTS_LABEL = f"{SAME_DAY_GUESTS_HOUR}h{SAME_DAY_GUESTS_MINUTE:02d}"
 # Jantares de convidados (sem escolha): marcam-se até esta hora do próprio dia
-DINNER_GUESTS_HOUR, DINNER_GUESTS_MINUTE = _clock("DINNER_GUESTS_TIME", (14, 30))
+DINNER_GUESTS_HOUR, DINNER_GUESTS_MINUTE = _clock("DINNER_GUESTS_TIME", (16, 0))
 DINNER_GUESTS_LABEL = f"{DINNER_GUESTS_HOUR}h{DINNER_GUESTS_MINUTE:02d}"
 # true = o prazo é sempre num dia útil (segunda a sexta); false = simplesmente o dia anterior
 DEADLINE_WEEKDAYS_ONLY = _bool("DEADLINE_WEEKDAYS_ONLY", True)
